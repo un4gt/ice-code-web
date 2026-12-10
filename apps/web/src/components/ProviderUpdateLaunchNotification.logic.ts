@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  defaultInstanceIdForDriver,
+  isBuiltInDefaultInstanceId,
   PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
   type ProviderDriverKind,
@@ -60,11 +60,10 @@ function chooseRepresentativeProvider(
   if (!current) {
     return candidate;
   }
-  const defaultInstanceId = defaultInstanceIdForDriver(candidate.driver);
-  if (candidate.instanceId === defaultInstanceId) {
+  if (isBuiltInDefaultInstanceId(candidate.instanceId, candidate.driver)) {
     return candidate;
   }
-  if (current.instanceId === defaultInstanceId) {
+  if (isBuiltInDefaultInstanceId(current.instanceId, current.driver)) {
     return current;
   }
   return candidate.checkedAt.localeCompare(current.checkedAt) >= 0 ? candidate : current;
