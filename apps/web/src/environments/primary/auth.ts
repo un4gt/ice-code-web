@@ -27,6 +27,7 @@ import { m } from "../../i18n/messages";
 const PrimaryEnvironmentRequestOperation = Schema.Literals([
   "fetch-session-state",
   "exchange-bootstrap-credential",
+  "logout-session",
   "fetch-environment-descriptor",
   "create-pairing-credential",
   "list-pairing-links",
@@ -340,6 +341,25 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
       auth: currentSession.auth,
       errorMessage: thrownErrorMessage(error, m) ?? m(msg("Authentication failed.")),
     };
+  }
+}
+
+export async function logoutPrimarySession(): Promise<boolean> {
+  try {
+    const result = await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) => client.auth.logout({ headers: {} })),
+      ),
+    );
+    resolvedAuthenticatedGateState = null;
+    bootstrapPromise = null;
+    explicitPairingRequested = false;
+    return result.revoked;
+  } catch (error) {
+    throw PrimaryEnvironmentRequestError.fromCause({
+      operation: "logout-session",
+      cause: error,
+    });
   }
 }
 

@@ -2,12 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   AuthDiagnosticsReadScope,
   USAGE_CONTRACT_VERSION,
+  WS_METHODS,
   type EnvironmentId,
   type UsageBucket,
   type UsageSummary,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import { isSupportedWsOperation } from "@t3tools/client-runtime/rpc";
 import { refreshUsage, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
 import { resolveUsageAccess } from "@t3tools/client-runtime/state/usage-access";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -51,6 +53,18 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           label: presentation.entry.target.label,
           isConnected,
           ...access,
+          summary: null,
+        });
+        continue;
+      }
+      if (!isSupportedWsOperation(WS_METHODS.serverGetUsageSummary)) {
+        statuses.push({
+          environmentId,
+          label: presentation.entry.target.label,
+          isPending: false,
+          canReadDiagnostics: true,
+          isConnected,
+          error: m(msg("Usage summaries are not supported by this Ice Code server.")),
           summary: null,
         });
         continue;

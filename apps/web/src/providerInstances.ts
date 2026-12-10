@@ -1,7 +1,7 @@
 import { pipe } from "effect/Function";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
+  resolveDefaultInstanceIdForDriver,
   resolveProjectProviderInstanceEnabled,
   type ModelSelection,
   type ProjectId,
@@ -88,10 +88,15 @@ export function isProviderInstancePickerVisible(entry: ProviderInstanceEntry): b
 export function deriveProviderInstanceEntries(
   providers: ReadonlyArray<ServerProvider>,
 ): ReadonlyArray<ProviderInstanceEntry> {
+  const defaultIdByDriver = new Map<ProviderDriverKind, ProviderInstanceId>();
   return providers.map((snapshot) => {
     const instanceId = snapshot.instanceId;
     const driverKind = snapshot.driver;
-    const defaultId = defaultInstanceIdForDriver(driverKind);
+    let defaultId = defaultIdByDriver.get(driverKind);
+    if (defaultId === undefined) {
+      defaultId = resolveDefaultInstanceIdForDriver(driverKind, providers);
+      defaultIdByDriver.set(driverKind, defaultId);
+    }
     const isDefault = instanceId === defaultId;
     return {
       instanceId,

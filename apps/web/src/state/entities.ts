@@ -29,6 +29,7 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { isSupportedDispatchCommand } from "@t3tools/client-runtime/rpc";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -381,6 +382,7 @@ export function readEnvironmentServerConfigLoaded(environmentId: EnvironmentId):
 
 export function readEnvironmentSupportsAutoSettleOptOut(environmentId: EnvironmentId): boolean {
   return (
+    isSupportedDispatchCommand("thread.auto-settle.set") &&
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
       .threadAutoSettleOptOut === true
   );

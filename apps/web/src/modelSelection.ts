@@ -1,7 +1,7 @@
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
+  resolveDefaultInstanceIdForDriver,
   type ModelSelection,
   type ProjectId,
   ProviderDriverKind,
@@ -179,7 +179,7 @@ function getAppModelOptions(
     ),
   );
 
-  const defaultInstanceId = defaultInstanceIdForDriver(provider);
+  const defaultInstanceId = resolveDefaultInstanceIdForDriver(provider, providers);
   const customModels = readInstanceCustomModels(settings, defaultInstanceId, provider);
   for (const entry of normalizeCustomModelEntries(customModels, builtInModelSlugs)) {
     if (seen.has(entry.slug)) {

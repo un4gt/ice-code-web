@@ -1,4 +1,5 @@
 export {
+  logoutPrimarySession,
   peekPairingTokenFromUrl,
   PrimaryEnvironmentPairingCredentialRejectedError,
   PrimaryEnvironmentRequestError,

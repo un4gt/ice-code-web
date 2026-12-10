@@ -63,6 +63,7 @@ import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { m } from "./i18n/messages";
 import { startI18n, subscribeI18n } from "./i18n/runtime";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
+import { configureClientTracing, isClientTracingEnabled } from "./observability/clientTracing";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
@@ -251,6 +252,16 @@ function startThreadOverlayRetention(router: AppRouter): void {
   });
 }
 
+/** Syncs browser OTLP trace export with the primary server's observability flags. */
+function startClientTracingSync(): void {
+  const sync = () => {
+    const serverConfig = appAtomRegistry.get(primaryServerConfigAtom);
+    void configureClientTracing(isClientTracingEnabled(serverConfig?.observability));
+  };
+  appAtomRegistry.subscribe(primaryServerConfigAtom, sync);
+  sync();
+}
+
 /**
  * Starts every app-lifetime service once, before the first render, and returns the router.
  * They run for the life of the page, so their disposers are dropped here.
@@ -274,6 +285,7 @@ export function startAppServices(): AppRouter {
   startI18n();
   startDocumentTitle(router);
   startHostEnvironmentLookup();
+  startClientTracingSync();
   startEnvironmentThemeRepaint();
   startThemeBackground();
   startBrowserChromeThemeSync(router);

@@ -10,6 +10,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
+  resolveDefaultInstanceIdForDriver,
   EnvironmentId,
   ModelSelection,
   ProjectId,
@@ -1323,7 +1324,8 @@ export function deriveEffectiveComposerModelState(input: {
   // Legacy driver-keyed drafts belong to the default instance.
   const legacySelection =
     input.selectedInstanceId &&
-    input.selectedInstanceId !== defaultInstanceIdForDriver(input.selectedProvider)
+    input.selectedInstanceId !==
+      resolveDefaultInstanceIdForDriver(input.selectedProvider, input.providers)
       ? undefined
       : draft?.modelSelectionByProvider?.[ProviderInstanceId.make(input.selectedProvider)];
   const activeSelection = instanceSelection ?? legacySelection;

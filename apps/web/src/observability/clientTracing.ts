@@ -5,6 +5,7 @@ import * as Scope from "effect/Scope";
 import { HttpClient } from "effect/http";
 import { OtlpExporter, OtlpSerialization, OtlpTracer } from "effect/observability";
 
+import type { ServerObservability } from "@t3tools/contracts";
 import { settleAsyncResult, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary";
@@ -49,17 +50,26 @@ const RELEASE_CHANNEL =
       ? "preview"
       : releaseChannelOf(APP_VERSION);
 const CLIENT_TRACING_RESOURCE = {
-  serviceName: "t3code-web",
+  serviceName: "ice-code-web",
   attributes: {
-    "service.namespace": "t3code",
+    "service.namespace": "ice-code",
     "service.instance.id": ClientTracer.serviceInstanceId,
     ...releaseResourceAttributes(RELEASE_CHANNEL),
-    "service.runtime": "t3-web",
-    "t3code.client.surface": isElectron ? "desktop" : "web",
+    "service.runtime": "ice-code-web",
+    "icecode.client.surface": isElectron ? "desktop" : "web",
     "service.version": APP_VERSION,
     ...browserResourceAttributes(),
   },
 } as const;
+
+export function isClientTracingEnabled(
+  observability:
+    | Pick<ServerObservability, "otlpTracesEnabled" | "localTracingEnabled">
+    | null
+    | undefined,
+): boolean {
+  return observability?.otlpTracesEnabled === true || observability?.localTracingEnabled === true;
+}
 
 const layerDelegateRuntime = Layer.mergeAll(
   PrimaryEnvironmentHttpLayer.layer,
@@ -71,17 +81,38 @@ const layerDelegateRuntime = Layer.mergeAll(
 let activeRuntime: ManagedRuntime.ManagedRuntime<never, never> | null = null;
 let activeScope: Scope.Closeable | null = null;
 let activeConfigKey: string | null = null;
+let desiredEnabled = false;
 let pendingConfiguration = Promise.resolve();
 
-export function configureClientTracing(): Promise<void> {
-  if (activeConfigKey !== null) {
+export function configureClientTracing(enabled: boolean): Promise<void> {
+  if (
+    desiredEnabled === enabled &&
+    (enabled ? activeConfigKey !== null : activeConfigKey === null)
+  ) {
     return pendingConfiguration;
   }
-  pendingConfiguration = pendingConfiguration.finally(() => applyClientTracingConfig());
+  desiredEnabled = enabled;
+  pendingConfiguration = pendingConfiguration.finally(() => applyClientTracingConfig(enabled));
   return pendingConfiguration;
 }
 
-async function applyClientTracingConfig(): Promise<void> {
+async function applyClientTracingConfig(enabled: boolean): Promise<void> {
+  if (!enabled) {
+    if (activeConfigKey === null && activeRuntime === null && !ClientTracer.hasDelegate()) {
+      return;
+    }
+    const previousRuntime = activeRuntime;
+    const previousScope = activeScope;
+
+    activeConfigKey = null;
+    ClientTracer.setDelegate(null);
+    activeRuntime = null;
+    activeScope = null;
+
+    await disposeTracerRuntime(previousRuntime, previousScope);
+    return;
+  }
+
   const otlpTracesUrl = resolvePrimaryEnvironmentHttpUrl("/api/observability/v1/traces");
   const exportIntervalMs = DEFAULT_EXPORT_INTERVAL_MS;
   const nextConfigKey = `${otlpTracesUrl}|${exportIntervalMs}`;
@@ -101,6 +132,11 @@ async function applyClientTracingConfig(): Promise<void> {
 
   await disposeTracerRuntime(previousRuntime, previousScope);
 
+  if (!desiredEnabled) {
+    activeConfigKey = null;
+    return;
+  }
+
   const runtime = ManagedRuntime.make(layerDelegateRuntime);
   const scope = runtime.runSync(Scope.make());
 
@@ -116,6 +152,7 @@ async function applyClientTracingConfig(): Promise<void> {
     ),
   );
   if (delegateResult._tag === "Failure") {
+    activeConfigKey = null;
     await disposeTracerRuntime(runtime, scope);
 
     const error = squashAtomCommandFailure(delegateResult);
@@ -127,6 +164,12 @@ async function applyClientTracingConfig(): Promise<void> {
       exportIntervalMs,
       ...safeErrorLogAttributes(error),
     });
+    return;
+  }
+
+  if (!desiredEnabled) {
+    activeConfigKey = null;
+    await disposeTracerRuntime(runtime, scope);
     return;
   }
 

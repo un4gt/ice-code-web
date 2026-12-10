@@ -5,6 +5,7 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
+import { isSupportedWsOperation } from "@t3tools/client-runtime/rpc";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -15,6 +16,7 @@ import {
   EnvironmentId,
   type ScopedThreadRef,
   ThreadId,
+  WS_METHODS,
   sessionGrantsScope,
 } from "@t3tools/contracts";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -275,6 +277,9 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
 
 /** A No project thread that already has its own folder, on a server that can promote it. */
 export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
+  if (!isSupportedWsOperation(WS_METHODS.projectsCreateFromThread)) {
+    return false;
+  }
   const thread = readThreadShell(threadRef);
   const config = appAtomRegistry.get(environmentServerConfigsAtom).get(threadRef.environmentId);
   if (!thread?.worktreePath || config?.environment.capabilities.threadProjectFromScratch !== true) {

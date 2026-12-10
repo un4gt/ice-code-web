@@ -8,14 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
   attachmentUploadError,
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
 import {
-  deletePendingAttachmentUpload,
-  runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
 } from "@t3tools/client-runtime/state/attachments";
@@ -35,7 +32,6 @@ import {
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentCatalog } from "../connection/catalog";
 import { assetEnvironment } from "../state/assets";
-import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
 import { m } from "../i18n/messages";
@@ -132,28 +128,41 @@ function stampDraftFileUpload(job: DraftFileOwner, attachmentId: string): void {
     .setFileUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
 }
 
-function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string): void {
-  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
-  deletePendingAttachmentUpload({
-    registry: appAtomRegistry,
-    remove: attachmentEnvironment.remove,
-    environmentId,
-    attachmentId,
-  });
+function deletePendingUpload(_environmentId: EnvironmentId, _attachmentId: string): void {
+  // The Ice Code server does not expose a pending-attachment delete RPC; unreferenced uploads expire server-side.
+}
+
+function resolveDirectAttachmentUploadUrl(input: {
+  readonly httpBaseUrl: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly type: "image" | "file";
+}): string {
+  const url = new URL("/api/orchestration/attachments", input.httpBaseUrl);
+  url.searchParams.set("name", input.name);
+  url.searchParams.set("mimeType", input.mimeType);
+  url.searchParams.set("sizeBytes", String(input.sizeBytes));
+  url.searchParams.set("type", input.type);
+  return url.toString();
 }
 
 function uploadBytes(input: {
   readonly url: string;
   readonly file: File;
-  readonly mimeType: string;
+  readonly authorizationHeader?: string;
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
-}): Promise<void> {
+}): Promise<string> {
   const xhr = new XMLHttpRequest();
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     xhr.open("POST", input.url, true);
+    xhr.withCredentials = true;
     xhr.timeout = UPLOAD_TIMEOUT_MS;
-    xhr.setRequestHeader("Content-Type", input.mimeType);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    if (input.authorizationHeader) {
+      xhr.setRequestHeader("Authorization", input.authorizationHeader);
+    }
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && event.total > 0) {
         input.onProgress(event.loaded / event.total);
@@ -161,7 +170,16 @@ function uploadBytes(input: {
     });
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { readonly id?: unknown };
+          if (typeof parsed.id === "string" && parsed.id.trim().length > 0) {
+            resolve(parsed.id);
+            return;
+          }
+        } catch {
+          // Fall through to invalid response error.
+        }
+        reject(new Error(m(msg("Upload returned an invalid response"))));
       } else {
         reject(new Error(m(msg("Upload rejected ({status})", { status: xhr.status }))));
       }
@@ -258,72 +276,67 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
   }
 
-  let lastStep = -1;
-  const result = yield* runAttachmentUploadCycle({
-    registry: appAtomRegistry,
-    createUploadUrl: attachmentEnvironment.createUploadUrl,
-    remove: attachmentEnvironment.remove,
-    environmentId: job.environmentId,
-    upload: {
-      ...(job.image.type === "file" ? { type: "file" as const } : {}),
-      name: job.image.name,
-      mimeType,
-      sizeBytes: file.size,
-    },
-    resolveUploadUrl: (relativeUrl) => {
-      if (!canOperate(job.environmentId)) return null;
-      const connection = readPreparedConnection(job.environmentId);
-      return connection ? resolveAssetUrl(connection.httpBaseUrl, relativeUrl) : null;
-    },
-    transport: (url) =>
-      Effect.tryPromise({
-        try: (signal) =>
-          uploadBytes({
-            url,
-            file,
-            mimeType,
-            signal,
-            onProgress: (progress) => {
-              const step = Math.floor(progress * 20);
-              if (step === lastStep || signal.aborted) return;
-              lastStep = step;
-              setUploadState(job.image.id, {
-                status: "uploading",
-                environmentId: job.environmentId,
-                progress,
-                ...(job.previous ? { previous: job.previous } : {}),
-              });
-            },
-          }),
-        catch: attachmentUploadError,
-      }),
+  const connection = readPreparedConnection(job.environmentId);
+  if (connection === null) {
+    return yield* failUpload(job, msg("Not connected"));
+  }
+  const uploadUrl = resolveDirectAttachmentUploadUrl({
+    httpBaseUrl: connection.httpBaseUrl,
+    name: job.image.name,
+    mimeType,
+    sizeBytes: file.size,
+    type: job.image.type,
   });
-  if (result.status === "uploaded") {
+  const authorizationHeader =
+    connection.httpAuthorization?._tag === "Bearer"
+      ? `Bearer ${connection.httpAuthorization.token}`
+      : undefined;
+
+  let lastStep = -1;
+  const uploadOutcome = yield* Effect.result(
+    Effect.tryPromise({
+      try: (signal) =>
+        uploadBytes({
+          url: uploadUrl,
+          file,
+          ...(authorizationHeader ? { authorizationHeader } : {}),
+          signal,
+          onProgress: (progress) => {
+            const step = Math.floor(progress * 20);
+            if (step === lastStep || signal.aborted) return;
+            lastStep = step;
+            setUploadState(job.image.id, {
+              status: "uploading",
+              environmentId: job.environmentId,
+              progress,
+              ...(job.previous ? { previous: job.previous } : {}),
+            });
+          },
+        }),
+      catch: attachmentUploadError,
+    }),
+  );
+  if (uploadOutcome._tag === "Success") {
+    const attachmentId = uploadOutcome.success;
     setUploadState(job.image.id, {
       status: "ready",
       environmentId: job.environmentId,
-      attachmentId: result.attachmentId,
+      attachmentId,
     });
-    stampDraftFileUpload(job, result.attachmentId);
+    stampDraftFileUpload(job, attachmentId);
     if (job.previous) {
       deletePendingUpload(job.previous.environmentId, job.previous.attachmentId);
     }
-    return result.attachmentId;
+    return attachmentId;
   }
+  const uploadError = uploadOutcome.failure.cause;
   return yield* failUpload(
     job,
-    result.step === "mint"
-      ? msg("Upload could not start")
-      : result.step === "resolve-url"
-        ? canOperate(job.environmentId)
-          ? msg("Not connected")
-          : msg("This connection cannot upload attachments.")
-        : result.error instanceof Error
-          ? msg("{reason}", {
-              reason: errorDisplayMessage(result.error, m) ?? result.error.message,
-            })
-          : msg("Upload failed"),
-    result.attachmentId ?? undefined,
+    uploadError instanceof Error
+      ? msg("{reason}", {
+          reason: errorDisplayMessage(uploadError, m) ?? uploadError.message,
+        })
+      : msg("Upload failed"),
   );
 });
 

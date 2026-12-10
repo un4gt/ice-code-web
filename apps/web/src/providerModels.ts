@@ -1,7 +1,7 @@
 import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
+  resolveDefaultInstanceIdForDriver,
   ProviderDriverKind,
   type ModelCapabilities,
   type ProviderInstanceId,
@@ -69,7 +69,7 @@ function getProviderSnapshot(
   providers: ReadonlyArray<ServerProvider>,
   provider: ProviderDriverKind,
 ): ServerProvider | undefined {
-  const defaultInstanceId = defaultInstanceIdForDriver(provider);
+  const defaultInstanceId = resolveDefaultInstanceIdForDriver(provider, providers);
   return providers.find((candidate) => candidate.instanceId === defaultInstanceId);
 }
 

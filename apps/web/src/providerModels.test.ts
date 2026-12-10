@@ -1,11 +1,13 @@
 import {
   ProviderDriverKind,
+  ProviderInstanceId,
   type ModelCapabilities,
+  type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { getProviderModelCapabilities } from "./providerModels";
+import { getProviderModelCapabilities, getProviderModels } from "./providerModels";
 
 const PROVIDER = ProviderDriverKind.make("claudeAgent");
 
@@ -60,5 +62,23 @@ describe("getProviderModelCapabilities", () => {
     expect(getProviderModelCapabilities(models, " custom-model ", PROVIDER)).toEqual(
       customCapabilities,
     );
+  });
+});
+
+describe("getProviderModels", () => {
+  it("resolves built-in 'claude' instance models for driver 'claudeAgent'", () => {
+    const claudeModel = model({
+      slug: "claude-sonnet-4-6",
+      capabilities: capabilities("effort"),
+    });
+    const providers = [
+      {
+        instanceId: ProviderInstanceId.make("claude"),
+        driver: PROVIDER,
+        models: [claudeModel],
+      } as unknown as ServerProvider,
+    ];
+
+    expect(getProviderModels(providers, PROVIDER)).toEqual([claudeModel]);
   });
 });
