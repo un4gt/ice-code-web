@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
-import { PlugIcon, PlusIcon, QrCodeIcon } from "lucide-react";
+import { PlusIcon, QrCodeIcon } from "lucide-react";
 import { type ReactNode, memo, useId, useRef, useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -10,7 +10,6 @@ import {
   AuthDiagnosticsReadScope,
   AuthOrchestrationReadScope,
   AuthFilesystemReadScope,
-  AuthRelayConfigureScope,
   AuthStandardClientScopes,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
@@ -20,6 +19,13 @@ import {
   type AdvertisedEndpoint,
   type EnvironmentId,
 } from "@t3tools/contracts";
+
+const AVAILABLE_PAIRING_SCOPE_SET = new Set<AuthEnvironmentScope>(
+  PAIRING_SCOPE_OPTIONS.map((option) => option.scope),
+);
+const DEFAULT_PAIRING_SCOPES: ReadonlyArray<AuthGrantScope> = AuthStandardClientScopes.filter(
+  (scope) => AVAILABLE_PAIRING_SCOPE_SET.has(scope),
+);
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -63,7 +69,6 @@ import { readEnvironmentScope } from "~/state/session";
 import { useManagedPolicy, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
-import { openUseInAnotherApp } from "../mcp/UseInAnotherAppDialog";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import {
@@ -507,6 +512,8 @@ type ConnectedClientListRowProps = {
   revokingClientSessionId: string | null;
   onRevokeSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
   canRevoke: boolean;
+  onLogoutCurrentSession?: () => void;
+  isLoggingOut?: boolean;
 };
 
 const ConnectedClientListRow = memo(function ConnectedClientListRow({
@@ -514,6 +521,8 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   revokingClientSessionId,
   onRevokeSession,
   canRevoke,
+  onLogoutCurrentSession,
+  isLoggingOut = false,
 }: ConnectedClientListRowProps) {
   const gt = useGT();
   const m = useMessages();
@@ -570,7 +579,18 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
           </p>
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-          {!clientSession.current ? (
+          {clientSession.current ? (
+            onLogoutCurrentSession ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={isLoggingOut}
+                onClick={() => void onLogoutCurrentSession()}
+              >
+                {isLoggingOut ? gt("Signing out…") : gt("Sign out")}
+              </Button>
+            ) : null
+          ) : (
             <Button
               size="xs"
               variant="destructive-outline"
@@ -579,7 +599,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
             >
               {revokingClientSessionId === clientSession.sessionId ? gt("Revoking…") : gt("Revoke")}
             </Button>
-          ) : null}
+          )}
         </div>
       </div>
     </div>
@@ -617,11 +637,12 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   const pairingDialogSessionRef = useRef(0);
   const [pairingLabel, setPairingLabel] = useState("");
   const [pairingScopes, setPairingScopes] = useState<ReadonlyArray<AuthGrantScope>>([
-    ...AuthStandardClientScopes,
+    ...DEFAULT_PAIRING_SCOPES,
   ]);
-  const selectedScopes = pairingScopes.filter((scope) => delegatableScopes.includes(scope));
+  const selectedScopes = pairingScopes.filter(
+    (scope) => AVAILABLE_PAIRING_SCOPE_SET.has(scope) && delegatableScopes.includes(scope),
+  );
   const terminalSelected = selectedScopes.includes(AuthTerminalOperateScope);
-  const relayAdminSelected = selectedScopes.includes(AuthRelayConfigureScope);
   const [isCreatingPairingLink, setIsCreatingPairingLink] = useState(false);
 
   const handlePairingDialogOpenChange = (open: boolean) => {
@@ -629,9 +650,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     if (!open) {
       pairingDialogSessionRef.current += 1;
       setPairingLabel("");
-      setPairingScopes(
-        AuthStandardClientScopes.filter((scope) => delegatableScopes.includes(scope)),
-      );
+      setPairingScopes(DEFAULT_PAIRING_SCOPES.filter((scope) => delegatableScopes.includes(scope)));
     }
   };
 
@@ -677,10 +696,6 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
-      <Button size="xs" variant="outline" onClick={() => openUseInAnotherApp(environmentId)}>
-        <PlugIcon className="size-3" />
-        <T>Use in another app (MCP)</T>
-      </Button>
       <Button
         size="xs"
         variant="destructive-outline"
@@ -731,6 +746,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               <Input
                 value={pairingLabel}
                 onChange={(event) => setPairingLabel(event.target.value)}
+                maxLength={160}
                 placeholder={gt("e.g. Living room iPad")}
                 disabled={isCreatingPairingLink}
                 autoFocus
@@ -770,9 +786,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                     disabled={isCreatingPairingLink}
                     onClick={() =>
                       setPairingScopes(
-                        AuthStandardClientScopes.filter((scope) =>
-                          delegatableScopes.includes(scope),
-                        ),
+                        DEFAULT_PAIRING_SCOPES.filter((scope) => delegatableScopes.includes(scope)),
                       )
                     }
                   >
@@ -805,11 +819,6 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                             {gt(
                               "Terminal commands can read or change files within the server account’s permissions.",
                             )}
-                          </span>
-                        ) : null}
-                        {relayAdminSelected && scope === AuthRelayConfigureScope ? (
-                          <span className="block text-xs text-warning">
-                            {gt("This client can change who can issue pairing credentials.")}
                           </span>
                         ) : null}
                       </span>
@@ -864,6 +873,8 @@ type PairingClientsListProps = {
   onRevokePairingLink: (id: string) => void;
   onRevokeClientSession: (sessionId: ServerClientSessionRecord["sessionId"]) => void;
   canRevoke: boolean;
+  onLogoutCurrentSession?: () => void;
+  isLoggingOut?: boolean;
 };
 
 export const PairingClientsList = memo(function PairingClientsList({
@@ -881,6 +892,8 @@ export const PairingClientsList = memo(function PairingClientsList({
   onRevokePairingLink,
   onRevokeClientSession,
   canRevoke,
+  onLogoutCurrentSession,
+  isLoggingOut = false,
 }: PairingClientsListProps) {
   return (
     <>
@@ -907,6 +920,7 @@ export const PairingClientsList = memo(function PairingClientsList({
           revokingClientSessionId={revokingClientSessionId}
           onRevokeSession={onRevokeClientSession}
           canRevoke={canRevoke}
+          {...(onLogoutCurrentSession ? { onLogoutCurrentSession, isLoggingOut } : {})}
         />
       ))}
 

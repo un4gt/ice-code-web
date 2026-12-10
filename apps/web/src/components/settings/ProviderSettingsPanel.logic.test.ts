@@ -1,6 +1,7 @@
 import {
   AuthProvidersManageScope,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -8,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildProviderInstanceOverridePatch,
+  buildProviderSettingsRows,
   resolveRemoteOperateAccess,
 } from "./ProviderSettingsPanel.logic";
 
@@ -110,5 +112,95 @@ describe("remote operate access", () => {
         hasError: false,
       }),
     ).toBe("denied");
+  });
+});
+
+describe("buildProviderSettingsRows", () => {
+  const claudeDriver = ProviderDriverKind.make("claudeAgent");
+  const codexDriver = ProviderDriverKind.make("codex");
+  const visibleProviderSettings = [
+    { provider: codexDriver, hasDefaultInstance: true },
+    { provider: claudeDriver, hasDefaultInstance: true },
+  ];
+
+  it("promotes the server's built-in 'claude' instance instead of synthesizing a phantom 'claudeAgent' row", () => {
+    const claudeId = ProviderInstanceId.make("claude");
+    const codexId = ProviderInstanceId.make("codex");
+    const rows = buildProviderSettingsRows({
+      visibleProviderSettings,
+      configuredInstances: {
+        [codexId]: { driver: codexDriver, enabled: true },
+        [claudeId]: { driver: claudeDriver, enabled: true },
+      },
+      serverProviders: [
+        { instanceId: codexId, driver: codexDriver },
+        { instanceId: claudeId, driver: claudeDriver },
+      ],
+    });
+
+    const claudeRows = rows.filter((row) => row.driver === claudeDriver);
+    expect(claudeRows).toHaveLength(1);
+    expect(claudeRows[0]).toMatchObject({
+      instanceId: claudeId,
+      driver: claudeDriver,
+      isDefault: true,
+      isDirty: true,
+    });
+    expect(rows.some((row) => String(row.instanceId) === "claudeAgent")).toBe(false);
+  });
+
+  it("keeps 'claude' as the default row and lists additional custom Claude instances as non-default", () => {
+    const claudeId = ProviderInstanceId.make("claude");
+    const customId = ProviderInstanceId.make("claude-work");
+    const rows = buildProviderSettingsRows({
+      visibleProviderSettings,
+      configuredInstances: {
+        [customId]: { driver: claudeDriver, displayName: "Claude Work", enabled: true },
+        [claudeId]: { driver: claudeDriver, enabled: true },
+      },
+      serverProviders: [
+        { instanceId: claudeId, driver: claudeDriver },
+        { instanceId: customId, driver: claudeDriver },
+      ],
+    });
+
+    const claudeRows = rows.filter((row) => row.driver === claudeDriver);
+    expect(claudeRows.map((row) => ({ id: row.instanceId, isDefault: row.isDefault }))).toEqual([
+      { id: claudeId, isDefault: true },
+      { id: customId, isDefault: false },
+    ]);
+  });
+
+  it("uses serverProviders 'claude' even when configuredInstances has no explicit override", () => {
+    const claudeId = ProviderInstanceId.make("claude");
+    const rows = buildProviderSettingsRows({
+      visibleProviderSettings,
+      configuredInstances: {},
+      serverProviders: [{ instanceId: claudeId, driver: claudeDriver }],
+    });
+
+    const claudeRows = rows.filter((row) => row.driver === claudeDriver);
+    expect(claudeRows).toHaveLength(1);
+    expect(claudeRows[0]).toMatchObject({
+      instanceId: claudeId,
+      isDefault: true,
+      isDirty: false,
+    });
+  });
+
+  it("preserves canonical 'claudeAgent' when the server exposes it directly", () => {
+    const canonicalId = ProviderInstanceId.make("claudeAgent");
+    const rows = buildProviderSettingsRows({
+      visibleProviderSettings,
+      configuredInstances: { [canonicalId]: { driver: claudeDriver, enabled: true } },
+      serverProviders: [{ instanceId: canonicalId, driver: claudeDriver }],
+    });
+
+    const claudeRows = rows.filter((row) => row.driver === claudeDriver);
+    expect(claudeRows).toHaveLength(1);
+    expect(claudeRows[0]).toMatchObject({
+      instanceId: canonicalId,
+      isDefault: true,
+    });
   });
 });
