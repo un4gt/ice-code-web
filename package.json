@@ -1,0 +1,32 @@
+{
+  "name": "@t3tools/monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "vp config --no-agent",
+    "dev": "vp run --filter @t3tools/web dev",
+    "dev:web": "vp run --filter @t3tools/web dev",
+    "build": "vp run --filter @t3tools/web build",
+    "preview": "vp run --filter @t3tools/web preview",
+    "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "tc": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "lint": "vp lint --report-unused-disable-directives",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
+    "test": "vp run -r test",
+    "i18n:check": "node scripts/i18n-check.ts",
+    "i18n:untranslated": "node scripts/i18n-untranslated.ts",
+    "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.67.1",
+    "@shadcn/lint": "0.1.5",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": "26.13.1"
+  },
+  "packageManager": "pnpm@12.14.0"
+}

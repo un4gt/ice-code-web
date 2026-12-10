@@ -1,0 +1,17 @@
+{
+  "name": "@t3tools/issue-tracker-linear",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./shared/issueUrl": {
+      "types": "./src/shared/issueUrl.ts",
+      "import": "./src/shared/issueUrl.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@t3tools/contracts": "workspace:*"
+  }
+}
