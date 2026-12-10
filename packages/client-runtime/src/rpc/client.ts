@@ -30,6 +30,142 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
+export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
+  "agentSessions.scan",
+  "assets.createUrl",
+  "filesystem.browse",
+  "orchestration.dispatchCommand",
+  "orchestration.getArchivedShellSnapshot",
+  "orchestration.getFullThreadDiff",
+  "orchestration.getOlderSettledThreads",
+  "orchestration.getSubagentThread",
+  "orchestration.getThreadFamily",
+  "orchestration.getThreadProjection",
+  "orchestration.getTurnDiff",
+  "orchestration.getTurnItem",
+  "orchestration.launchThread",
+  "orchestration.searchMessages",
+  "orchestration.searchThreads",
+  "orchestration.subscribeShell",
+  "orchestration.subscribeThread",
+  "projects.mutate",
+  "provider.uploadFeedback",
+  "pullRequests.generateReviewGuide",
+  "pullRequests.reviewGuide",
+  "secrets.answerRequest",
+  "server.antigravityAction",
+  "server.discoverSourceControl",
+  "server.getConfig",
+  "server.getSettings",
+  "server.getUsageSummary",
+  "server.probe",
+  "server.refreshProviders",
+  "server.refreshUsageRates",
+  "server.reportClientActivity",
+  "server.updateSettings",
+  "subscribeAuthAccess",
+  "subscribeDeviceState",
+  "subscribeProjectClones",
+  "subscribeServerConfig",
+  "subscribeServerLifecycle",
+  "subscribeTerminalMetadata",
+  "terminal.attach",
+  "terminal.clear",
+  "terminal.close",
+  "terminal.observe",
+  "terminal.open",
+  "terminal.resize",
+  "terminal.write",
+  "workspace.referenceFiles",
+]);
+
+const ICE_SUPPORTED_DISPATCH_COMMANDS: ReadonlySet<string> = new Set([
+  "thread.create",
+  "thread.metadata.update",
+  "thread.fork",
+  "thread.runtime-mode.set",
+  "thread.interaction-mode.set",
+  "thread.archive",
+  "thread.unarchive",
+  "thread.delete",
+  "thread.pin",
+  "thread.unpin",
+  "thread.pin.reorder",
+  "thread.active.reorder",
+  "thread.settle",
+  "thread.unsettle",
+  "thread.snooze",
+  "thread.unsnooze",
+  "thread.mark-unread",
+  "message.dispatch",
+  "queued-message.promote-to-steer",
+  "run.interrupt",
+  "runtime-request.respond",
+  "thread.model-selection.set",
+  "thread.visit",
+]);
+
+const ICE_SUPPORTED_PROJECT_MUTATIONS: ReadonlySet<string> = new Set([
+  "project.create",
+  "project.update",
+  "project.delete",
+]);
+
+const ICE_SUPPORTED_ASSET_RESOURCES: ReadonlySet<string> = new Set([
+  "attachment",
+  "project-favicon",
+  "workspace-file",
+  "media-file",
+  "draft-workspace-file",
+]);
+
+export function isSupportedWsOperation(method: string): boolean {
+  return ICE_SUPPORTED_WS_OPERATIONS.has(method);
+}
+
+export function isSupportedDispatchCommand(commandType: string): boolean {
+  return ICE_SUPPORTED_DISPATCH_COMMANDS.has(commandType);
+}
+
+function unsupportedWsOperationDetail(tag: string, input: unknown): string | null {
+  if (!ICE_SUPPORTED_WS_OPERATIONS.has(tag)) {
+    return `Operation "${tag}" is not supported by this Ice Code server.`;
+  }
+  if (tag === WS_METHODS.assetsCreateUrl) {
+    const resourceTag = (input as { readonly resource?: { readonly _tag?: unknown } } | null)
+      ?.resource?._tag;
+    if (typeof resourceTag !== "string" || !ICE_SUPPORTED_ASSET_RESOURCES.has(resourceTag)) {
+      return `Asset resource "${String(resourceTag ?? "unknown")}" is not supported by this Ice Code server.`;
+    }
+  }
+  if (tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+    const strategy = (input as { readonly workspaceStrategy?: { readonly type?: unknown } } | null)
+      ?.workspaceStrategy;
+    if (strategy?.type !== "root") {
+      return "Worktree thread launch is not supported by this Ice Code server.";
+    }
+  }
+  if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+    const command = input as {
+      readonly type?: unknown;
+      readonly sideChat?: unknown;
+    } | null;
+    if (typeof command?.type !== "string" || !ICE_SUPPORTED_DISPATCH_COMMANDS.has(command.type)) {
+      return `Command "${String(command?.type ?? "unknown")}" is not supported by this Ice Code server.`;
+    }
+    if (command.type === "thread.fork" && command.sideChat !== true) {
+      return "Forking non-side-chat threads is not supported by this Ice Code server.";
+    }
+  }
+  if (tag === WS_METHODS.projectsMutate) {
+    const mutation = input as { readonly type?: unknown } | null;
+    if (typeof mutation?.type !== "string" || !ICE_SUPPORTED_PROJECT_MUTATIONS.has(mutation.type)) {
+      return `Project mutation "${String(mutation?.type ?? "unknown")}" is not supported by this Ice Code server.`;
+    }
+  }
+  return null;
+}
+
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
   {
@@ -226,6 +362,13 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
     "environment.id": supervisor.target.environmentId,
     "rpc.method": tag,
   });
+  const unsupportedDetail = unsupportedWsOperationDetail(tag, input);
+  if (unsupportedDetail !== null) {
+    return yield* new EnvironmentRpcUnavailableError({
+      environmentId: supervisor.target.environmentId,
+      ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+    });
+  }
   yield* authorizeRequest(tag, input);
   const observer = yield* EnvironmentRpcRequestObserver;
   const method = session.client[tag] as (
@@ -268,9 +411,23 @@ export function runStreamInSession<TTag extends EnvironmentStreamCommandRpcTag>(
   input: EnvironmentRpcInput<TTag>,
 ): Stream.Stream<
   EnvironmentRpcStreamValue<TTag>,
-  EnvironmentRpcStreamFailure<TTag> | EnvironmentAuthorizationError,
+  | EnvironmentRpcStreamFailure<TTag>
+  | EnvironmentRpcUnavailableError
+  | EnvironmentAuthorizationError,
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
+  const unsupportedDetail = unsupportedWsOperationDetail(tag, input);
+  if (unsupportedDetail !== null) {
+    return Stream.unwrap(
+      Effect.gen(function* () {
+        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+        return yield* new EnvironmentRpcUnavailableError({
+          environmentId: supervisor.target.environmentId,
+          ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+        });
+      }),
+    );
+  }
   const method = session.client[tag] as (
     input: EnvironmentRpcInput<TTag>,
   ) => Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>;
@@ -307,6 +464,9 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   EnvironmentRpcStreamFailure<TTag>,
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
+  if (!isSupportedWsOperation(tag)) {
+    return Stream.empty;
+  }
   return Stream.unwrap(
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
@@ -577,6 +737,9 @@ export const subscribeVcsBranch = (
 export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(function* (
   input: EnvironmentRpcInput<typeof WS_METHODS.vcsRefreshBranch>,
 ) {
+  if (!isSupportedWsOperation(WS_METHODS.vcsRefreshBranch)) {
+    return;
+  }
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const session = yield* currentSession();
   const config = yield* session.initialConfig.pipe(

@@ -202,9 +202,15 @@ export const AuthBrowserSessionResult = Schema.Struct({
   authenticated: Schema.Literal(true),
   ...authScopeResponseFields,
   sessionMethod: ServerAuthSessionMethod,
+  sessionId: Schema.optionalKey(AuthSessionId),
   expiresAt: Schema.DateTimeUtc,
 });
 export type AuthBrowserSessionResult = typeof AuthBrowserSessionResult.Type;
+
+export const AuthLogoutResult = Schema.Struct({
+  revoked: Schema.Boolean,
+});
+export type AuthLogoutResult = typeof AuthLogoutResult.Type;
 
 export const AuthClientMetadataDeviceType = Schema.Literals([
   "desktop",
@@ -536,6 +542,7 @@ export const AuthSessionState = Schema.Struct({
   scopes: Schema.optionalKey(AuthEnvironmentScopes),
   permissions: authScopeResponseFields.permissions,
   sessionMethod: Schema.optionalKey(ServerAuthSessionMethod),
+  sessionId: Schema.optionalKey(AuthSessionId),
   expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type AuthSessionState = typeof AuthSessionState.Type;

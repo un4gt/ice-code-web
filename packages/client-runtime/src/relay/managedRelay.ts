@@ -1117,3 +1117,26 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
 
 export const layer = (options: ManagedRelayClientLayerOptions) =>
   Layer.effect(ManagedRelayClient, make(options));
+
+export const layerDisabled: Layer.Layer<ManagedRelayClient | ManagedRelayDpopSigner> =
+  Layer.mergeAll(
+    Layer.succeed(ManagedRelayClient, disabledManagedRelayClient("http://relay.invalid")),
+    Layer.succeed(
+      ManagedRelayDpopSigner,
+      ManagedRelayDpopSigner.of({
+        thumbprint: Effect.fail(
+          new ManagedRelayDpopKeyLoadError({
+            keyStore: "indexed-db",
+            cause: new Error("Cloud relay is disabled."),
+          }),
+        ),
+        createProof: Effect.fn("ManagedRelayDpopSigner.createProof")(function* ({ method, url }) {
+          return yield* new ManagedRelayDpopProofCreationError({
+            method,
+            url,
+            cause: new Error("Cloud relay is disabled."),
+          });
+        }),
+      }),
+    ),
+  );

@@ -110,3 +110,49 @@ export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
 /** Driver-kind ids keep stored selections routable without migration. */
 export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
   ProviderInstanceId.make(driver);
+
+/**
+ * Known built-in instance ID aliases used by servers whose default instance ID differs
+ * from the driver kind (for example Ice Code uses `"claude"` for driver `"claudeAgent"`).
+ */
+const BUILTIN_DEFAULT_INSTANCE_ID_ALIASES: Readonly<Record<string, string>> = {
+  claudeAgent: "claude",
+};
+
+export function isBuiltInDefaultInstanceId(
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+): boolean {
+  return (
+    instanceId === defaultInstanceIdForDriver(driver) ||
+    BUILTIN_DEFAULT_INSTANCE_ID_ALIASES[driver] === String(instanceId)
+  );
+}
+
+/**
+ * Resolves the default `ProviderInstanceId` for a driver given the instances actually present
+ * on the server or in settings. Prefers `defaultInstanceIdForDriver(driver)` when present,
+ * then a known built-in alias (e.g. `"claude"` for `"claudeAgent"`), then the first existing
+ * instance for that driver so callers do not synthesize a phantom placeholder slot.
+ */
+export function resolveDefaultInstanceIdForDriver(
+  driver: ProviderDriverKind,
+  instances: Iterable<{
+    readonly instanceId: ProviderInstanceId;
+    readonly driver: ProviderDriverKind;
+  }>,
+): ProviderInstanceId {
+  const canonicalId = defaultInstanceIdForDriver(driver);
+  const aliasId = BUILTIN_DEFAULT_INSTANCE_ID_ALIASES[driver];
+  let aliasMatch: ProviderInstanceId | undefined;
+  let firstDriverMatch: ProviderInstanceId | undefined;
+  for (const candidate of instances) {
+    if (candidate.driver !== driver) continue;
+    if (candidate.instanceId === canonicalId) return canonicalId;
+    if (aliasId !== undefined && String(candidate.instanceId) === aliasId) {
+      aliasMatch = candidate.instanceId;
+    }
+    firstDriverMatch ??= candidate.instanceId;
+  }
+  return aliasMatch ?? firstDriverMatch ?? canonicalId;
+}

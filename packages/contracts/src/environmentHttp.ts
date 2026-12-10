@@ -14,6 +14,7 @@ import {
   AuthBrowserSessionRequest,
   AuthBrowserSessionResult,
   AuthCreatePairingCredentialInput,
+  AuthLogoutResult,
   AuthMcpApprovalDecisionRequest,
   AuthMcpApprovalDetails,
   AuthMcpApprovalError,
@@ -606,6 +607,13 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       success: AuthBrowserSessionResult,
       error: EnvironmentSessionCreationErrors,
     }),
+  )
+  .add(
+    HttpApiEndpoint.post("logout", "/api/auth/logout", {
+      headers: OptionalBearerHeaders,
+      success: AuthLogoutResult,
+      error: [EnvironmentInternalError],
+    }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.post("token", "/oauth/token", {

@@ -1,6 +1,6 @@
 import {
   EnvironmentId,
-  type RelayClientInstallProgressEvent,
+  ORCHESTRATION_V2_WS_METHODS,
   type ServerConfig,
   type ServerLifecycleStreamEvent,
   WS_METHODS,
@@ -29,7 +29,16 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, subscribeDynamicWithSession, refreshVcsBranch } from "./client.ts";
+import {
+  ICE_SUPPORTED_WS_OPERATIONS,
+  isSupportedDispatchCommand,
+  isSupportedWsOperation,
+  refreshVcsBranch,
+  request,
+  runStream,
+  subscribe,
+  subscribeDynamicWithSession,
+} from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -37,15 +46,6 @@ const TARGET = new PrimaryConnectionTarget({
   httpBaseUrl: "https://environment.example.test",
   wsBaseUrl: "wss://environment.example.test",
 });
-
-const INSTALL_CHECKING: RelayClientInstallProgressEvent = {
-  type: "progress",
-  stage: "checking",
-};
-const INSTALL_DOWNLOADING: RelayClientInstallProgressEvent = {
-  type: "progress",
-  stage: "downloading",
-};
 
 const decodeNumber = Schema.decodeUnknownEffect(Schema.Number);
 
@@ -85,33 +85,26 @@ const makeHarness = Effect.fn("TestEnvironmentRpc.makeHarness")(function* () {
 });
 
 describe("environment RPC", () => {
-  it.effect("binds finite streaming commands to one active session", () =>
+  it.effect("rejects unsupported streaming commands without invoking the socket client", () =>
     Effect.gen(function* () {
-      const firstEvents = yield* Queue.unbounded<RelayClientInstallProgressEvent>();
-      const secondEvents = yield* Queue.unbounded<RelayClientInstallProgressEvent>();
-      const firstClient = {
-        [WS_METHODS.cloudInstallRelayClient]: () => Stream.fromQueue(firstEvents),
-      } as unknown as WsRpcProtocolClient;
-      const secondClient = {
-        [WS_METHODS.cloudInstallRelayClient]: () => Stream.fromQueue(secondEvents),
+      let called = false;
+      const client = {
+        [WS_METHODS.cloudInstallRelayClient]: () => {
+          called = true;
+          return Stream.empty;
+        },
       } as unknown as WsRpcProtocolClient;
       const { activeSession, supervisor } = yield* makeHarness();
 
-      yield* SubscriptionRef.set(activeSession, Option.some(session(firstClient)));
-      const resultFiber = yield* runStream(WS_METHODS.cloudInstallRelayClient, {}).pipe(
-        Stream.take(2),
+      yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+      const exit = yield* runStream(WS_METHODS.cloudInstallRelayClient, {}).pipe(
         Stream.runCollect,
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-        Effect.forkChild,
+        Effect.exit,
       );
-      yield* Effect.yieldNow;
 
-      yield* Queue.offer(firstEvents, INSTALL_CHECKING);
-      yield* SubscriptionRef.set(activeSession, Option.some(session(secondClient)));
-      yield* Queue.offer(secondEvents, INSTALL_DOWNLOADING);
-      yield* Queue.offer(firstEvents, INSTALL_DOWNLOADING);
-
-      expect(yield* Fiber.join(resultFiber)).toEqual([INSTALL_CHECKING, INSTALL_DOWNLOADING]);
+      expect(exit._tag).toBe("Failure");
+      expect(called).toBe(false);
     }),
   );
 
@@ -552,70 +545,152 @@ describe("environment RPC", () => {
   );
 });
 
-it.effect.each([true, false])(
-  "refreshes branches using the connected server capability (%s)",
-  (supported) =>
-    Effect.gen(function* () {
-      const { activeSession, supervisor } = yield* makeHarness();
-      const inputs: unknown[] = [];
-      const client = {
-        [supported ? WS_METHODS.vcsRefreshBranch : WS_METHODS.vcsRefreshStatus]: (
-          input: unknown,
-        ) => {
-          inputs.push(input);
-          return Effect.void;
-        },
-      } as unknown as WsRpcProtocolClient;
-      yield* SubscriptionRef.set(
-        activeSession,
-        Option.some({
-          ...session(client),
-          initialConfig: Effect.succeed({
-            environment: { capabilities: supported ? { vcsBranchStatus: true } : {} },
-          } as ServerConfig),
-        }),
-      );
-      expect(
-        yield* refreshVcsBranch({ cwd: "/repo" }).pipe(
-          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-        ),
-      ).toBeUndefined();
-      expect(inputs).toEqual(supported ? [{ cwd: "/repo" }] : []);
-    }),
-);
-
-it.effect("binds branch capability selection and execution to one session", () =>
+it.effect("treats unsupported vcs.refreshBranch as a no-op without calling the server", () =>
   Effect.gen(function* () {
     const { activeSession, supervisor } = yield* makeHarness();
-    const configRequested = yield* Deferred.make<void>();
-    const config = yield* Deferred.make<ServerConfig>();
-    const executed = yield* Deferred.make<void>();
-    const original = {
-      [WS_METHODS.vcsRefreshBranch]: () =>
-        Deferred.succeed(executed, undefined).pipe(Effect.asVoid),
-    } as unknown as WsRpcProtocolClient;
-    const replacement = {
-      [WS_METHODS.vcsRefreshStatus]: () => Effect.succeed({ refName: "replacement" }),
+    const inputs: unknown[] = [];
+    const client = {
+      [WS_METHODS.vcsRefreshBranch]: (input: unknown) => {
+        inputs.push(input);
+        return Effect.void;
+      },
     } as unknown as WsRpcProtocolClient;
     yield* SubscriptionRef.set(
       activeSession,
       Option.some({
-        ...session(original),
-        initialConfig: Deferred.succeed(configRequested, undefined).pipe(
-          Effect.andThen(Deferred.await(config)),
-        ),
+        ...session(client),
+        initialConfig: Effect.succeed({
+          environment: { capabilities: { vcsBranchStatus: true } },
+        } as ServerConfig),
       }),
     );
-    const refresh = yield* refreshVcsBranch({ cwd: "/repo" }).pipe(
-      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      Effect.forkChild,
-    );
-    yield* Deferred.await(configRequested);
-    yield* SubscriptionRef.set(activeSession, Option.some(session(replacement)));
-    yield* Deferred.succeed(config, {
-      environment: { capabilities: { vcsBranchStatus: true } },
-    } as ServerConfig);
-    expect(yield* Fiber.join(refresh)).toBeUndefined();
-    yield* Deferred.await(executed);
+    expect(
+      yield* refreshVcsBranch({ cwd: "/repo" }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      ),
+    ).toBeUndefined();
+    expect(inputs).toEqual([]);
   }),
 );
+
+describe("Ice Code WS RPC allowlist", () => {
+  it("exposes all newly supported orchestration and asset operations", () => {
+    for (const op of [
+      WS_METHODS.assetsCreateUrl,
+      WS_METHODS.serverGetUsageSummary,
+      WS_METHODS.serverRefreshUsageRates,
+      ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
+      ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
+      ORCHESTRATION_V2_WS_METHODS.getTurnItem,
+      ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
+      ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
+      ORCHESTRATION_V2_WS_METHODS.searchThreads,
+      ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
+    ]) {
+      expect(isSupportedWsOperation(op)).toBe(true);
+      expect(ICE_SUPPORTED_WS_OPERATIONS.has(op)).toBe(true);
+    }
+    for (const cmd of [
+      "thread.archive",
+      "thread.unarchive",
+      "thread.delete",
+      "thread.runtime-mode.set",
+      "thread.interaction-mode.set",
+      "thread.pin",
+      "thread.unpin",
+      "thread.pin.reorder",
+      "thread.active.reorder",
+      "thread.settle",
+      "thread.unsettle",
+      "thread.snooze",
+      "thread.unsnooze",
+      "thread.mark-unread",
+      "thread.visit",
+    ]) {
+      expect(isSupportedDispatchCommand(cmd)).toBe(true);
+    }
+    expect(isSupportedDispatchCommand("thread.auto-settle.set")).toBe(false);
+  });
+
+  it.effect("allows supported assets.createUrl resources and blocks unsupported ones", () =>
+    Effect.gen(function* () {
+      const { activeSession, supervisor } = yield* makeHarness();
+      const received: unknown[] = [];
+      const client = {
+        [WS_METHODS.assetsCreateUrl]: (input: unknown) => {
+          received.push(input);
+          return Effect.succeed({ relativeUrl: "/api/assets/tok/a.png", expiresAt: 1 });
+        },
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+
+      const ok = yield* request(WS_METHODS.assetsCreateUrl, {
+        resource: { _tag: "attachment", attachmentId: "att-1" },
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(ok.relativeUrl).toBe("/api/assets/tok/a.png");
+
+      const blocked = yield* request(WS_METHODS.assetsCreateUrl, {
+        resource: { _tag: "native-app-icon", app: { _tag: "app-path", path: "/app" } },
+      }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.exit,
+      );
+      expect(blocked._tag).toBe("Failure");
+      expect(received).toHaveLength(1);
+    }),
+  );
+
+  it.effect(
+    "allows non-empty thread.delete and project.delete while blocking worktree launch",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const dispatched: unknown[] = [];
+        const mutated: unknown[] = [];
+        const launched: unknown[] = [];
+        const client = {
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (input: unknown) => {
+            dispatched.push(input);
+            return Effect.succeed({ sequence: 1 });
+          },
+          [WS_METHODS.projectsMutate]: (input: unknown) => {
+            mutated.push(input);
+            return Effect.succeed({});
+          },
+          [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input: unknown) => {
+            launched.push(input);
+            return Effect.succeed({ sequence: 2 });
+          },
+        } as unknown as WsRpcProtocolClient;
+        yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+
+        yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+          type: "thread.delete",
+          commandId: "cmd-1",
+          threadId: "thread-1",
+        } as never).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        expect(dispatched).toHaveLength(1);
+
+        yield* request(WS_METHODS.projectsMutate, {
+          type: "project.delete",
+          commandId: "cmd-2",
+          projectId: "proj-1",
+          force: true,
+        } as never).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        expect(mutated).toHaveLength(1);
+
+        const blockedLaunch = yield* request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        } as never).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+        );
+        expect(blockedLaunch._tag).toBe("Failure");
+        expect(launched).toHaveLength(0);
+      }),
+  );
+});
