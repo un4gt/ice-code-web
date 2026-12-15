@@ -52,6 +52,7 @@ export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
   "provider.uploadFeedback",
   "pullRequests.generateReviewGuide",
   "pullRequests.reviewGuide",
+  "review.getDiffPreview",
   "secrets.answerRequest",
   "server.antigravityAction",
   "server.discoverSourceControl",
@@ -69,6 +70,8 @@ export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
   "subscribeServerConfig",
   "subscribeServerLifecycle",
   "subscribeTerminalMetadata",
+  "subscribeVcsBranch",
+  "subscribeVcsStatus",
   "terminal.attach",
   "terminal.clear",
   "terminal.close",
@@ -76,6 +79,9 @@ export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
   "terminal.open",
   "terminal.resize",
   "terminal.write",
+  "vcs.listRefs",
+  "vcs.refreshBranch",
+  "vcs.refreshStatus",
   "workspace.referenceFiles",
 ]);
 

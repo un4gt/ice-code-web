@@ -545,7 +545,7 @@ describe("environment RPC", () => {
   );
 });
 
-it.effect("treats unsupported vcs.refreshBranch as a no-op without calling the server", () =>
+it.effect("refreshes a branch only when the host advertises branch status", () =>
   Effect.gen(function* () {
     const { activeSession, supervisor } = yield* makeHarness();
     const inputs: unknown[] = [];
@@ -555,30 +555,36 @@ it.effect("treats unsupported vcs.refreshBranch as a no-op without calling the s
         return Effect.void;
       },
     } as unknown as WsRpcProtocolClient;
-    yield* SubscriptionRef.set(
-      activeSession,
-      Option.some({
-        ...session(client),
-        initialConfig: Effect.succeed({
-          environment: { capabilities: { vcsBranchStatus: true } },
-        } as ServerConfig),
-      }),
-    );
-    expect(
+    for (const supported of [false, true]) {
+      yield* SubscriptionRef.set(
+        activeSession,
+        Option.some({
+          ...session(client),
+          initialConfig: Effect.succeed({
+            environment: { capabilities: supported ? { vcsBranchStatus: true } : {} },
+          } as ServerConfig),
+        }),
+      );
       yield* refreshVcsBranch({ cwd: "/repo" }).pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-      ),
-    ).toBeUndefined();
-    expect(inputs).toEqual([]);
+      );
+      expect(inputs).toEqual(supported ? [{ cwd: "/repo" }] : []);
+    }
   }),
 );
 
 describe("Ice Code WS RPC allowlist", () => {
-  it("exposes all newly supported orchestration and asset operations", () => {
+  it("exposes supported operations including read-only Git and diff queries", () => {
     for (const op of [
       WS_METHODS.assetsCreateUrl,
       WS_METHODS.serverGetUsageSummary,
       WS_METHODS.serverRefreshUsageRates,
+      WS_METHODS.subscribeVcsBranch,
+      WS_METHODS.subscribeVcsStatus,
+      WS_METHODS.vcsListRefs,
+      WS_METHODS.vcsRefreshBranch,
+      WS_METHODS.vcsRefreshStatus,
+      WS_METHODS.reviewGetDiffPreview,
       ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
       ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
       ORCHESTRATION_V2_WS_METHODS.getTurnItem,
