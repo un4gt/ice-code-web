@@ -8,9 +8,21 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const GENERATE: Record<string, readonly [string, ...string[]]> = {
-  "apps/web": ["node_modules/.bin/gt", "generate"],
+  "apps/web": ["gt", "generate"],
 };
 const APPS = Object.keys(GENERATE);
+
+function resolveWorkspaceBin(appDir: string, rootDir: string, name: string): string {
+  // Prefer Windows executables before extensionless shims so spawnSync works on every OS.
+  const candidates = [`${name}.exe`, `${name}.cmd`, name];
+  for (const dir of [appDir, rootDir]) {
+    for (const candidateName of candidates) {
+      const candidate = NodePath.join(dir, "node_modules", ".bin", candidateName);
+      if (NodeFS.existsSync(candidate)) return candidate;
+    }
+  }
+  return name;
+}
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -35,12 +47,15 @@ for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
       tmpConfig,
       JSON.stringify({ ...config, locales: [], files: { gt: { output: `${tmp}/[locale].json` } } }),
     );
-    const gt = NodeChildProcess.spawnSync(command, [...args, "--config", tmpConfig], {
+    const binPath = resolveWorkspaceBin(appDir, root, command);
+    const gt = NodeChildProcess.spawnSync(binPath, [...args, "--config", tmpConfig], {
       cwd: appDir,
       encoding: "utf8",
+      shell: binPath.endsWith(".cmd"),
     });
     if (gt.status !== 0) {
-      problems.push(`${app}: gt generate failed\n${gt.stdout}${gt.stderr}`);
+      const detail = gt.error ? String(gt.error) : `${gt.stdout ?? ""}${gt.stderr ?? ""}`;
+      problems.push(`${app}: gt generate failed\n${detail}`);
       continue;
     }
     const generated: Catalog = readJson(NodePath.join(tmp, `${config.defaultLocale}.json`));

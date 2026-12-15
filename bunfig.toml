@@ -1,0 +1,4 @@
+[install]
+# Use hoisted node_modules so patched @effect/vitest can resolve root vite-plus/test
+# without pnpm's packageExtensions hook.
+linker = "hoisted"

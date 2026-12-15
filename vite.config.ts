@@ -128,23 +128,11 @@ export default defineConfig({
     "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
   },
   fmt: {
-    ignorePatterns: [
-      "dist",
-      "node_modules",
-      "pnpm-lock.yaml",
-      "*.tsbuildinfo",
-      "**/routeTree.gen.ts",
-    ],
+    ignorePatterns: ["dist", "node_modules", "bun.lock", "*.tsbuildinfo", "**/routeTree.gen.ts"],
     sortPackageJson: {},
   },
   lint: {
-    ignorePatterns: [
-      "dist",
-      "node_modules",
-      "pnpm-lock.yaml",
-      "*.tsbuildinfo",
-      "**/routeTree.gen.ts",
-    ],
+    ignorePatterns: ["dist", "node_modules", "bun.lock", "*.tsbuildinfo", "**/routeTree.gen.ts"],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],
     settings: {
