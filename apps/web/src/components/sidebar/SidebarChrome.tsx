@@ -186,7 +186,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-hidden="true" className="size-4 shrink-0" />
+      <T3Wordmark aria-hidden="true" className={cn("size-4 shrink-0", onBackdrop && "dark")} />
       <span className="inline-flex min-w-0 items-baseline gap-1">
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
         <span className="font-semibold">{"Ice"}</span>

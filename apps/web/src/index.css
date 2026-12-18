@@ -263,6 +263,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-placeholder: var(--contrast-placeholder);
   --color-secondary-label: var(--contrast-secondary-label);
   --color-icon-muted: var(--contrast-icon-muted);
+  --color-ice-mark-accent: #0ea5c6;
+  --color-ice-mark-accent-dark: #67e8f9;
+  --color-ice-mark-body: #0f2434;
+  --color-ice-mark-body-dark: #eaf4fa;
   --color-secondary-foreground: var(--contrast-secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
