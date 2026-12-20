@@ -11953,5 +11953,12 @@
   "b7df38b7d8792d78": "Öppna guiden",
   "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
   "8ebdc336371e5ca4": "Den uppladdade filen har gått ut.",
-  "ca27205ca369c740": "Den uppladdade filen har gått ut. Ta bort den och bifoga den igen."
+  "ca27205ca369c740": "Den uppladdade filen har gått ut. Ta bort den och bifoga den igen.",
+  "18adec746c7abc8b": "Väntar på nästa rapport om kontextanvändning.",
+  "45213d2886e37869": "Fönsterstorlek saknas",
+  "cd4515a073e8b6af": "Komprimeras automatiskt vid {tokens} token.",
+  "8b28a6a61e8034e9": "Totalt bearbetat",
+  "47233ef369410b52": "Komprimera kontext",
+  "a019abd69daa577f": "Vänta tills meddelandena i kön har bearbetats innan du komprimerar.",
+  "8fd1ca7c30d28167": "Vänta tills det aktuella svaret är klart innan du komprimerar."
 }

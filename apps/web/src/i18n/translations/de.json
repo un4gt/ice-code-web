@@ -11947,5 +11947,12 @@
   "b7df38b7d8792d78": "Leitfaden öffnen",
   "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
   "8ebdc336371e5ca4": "Hochgeladene Datei ist abgelaufen.",
-  "ca27205ca369c740": "Hochgeladene Datei ist abgelaufen. Entferne sie und hänge sie erneut an."
+  "ca27205ca369c740": "Hochgeladene Datei ist abgelaufen. Entferne sie und hänge sie erneut an.",
+  "18adec746c7abc8b": "Warte auf die nächste Meldung zur Kontextnutzung.",
+  "45213d2886e37869": "Fenstergröße nicht gemeldet",
+  "cd4515a073e8b6af": "Automatische Komprimierung bei {tokens} Tokens.",
+  "8b28a6a61e8034e9": "Insgesamt verarbeitet",
+  "47233ef369410b52": "Kontext komprimieren",
+  "a019abd69daa577f": "Warte, bis die Nachrichten in der Warteschlange verarbeitet sind.",
+  "8fd1ca7c30d28167": "Warte mit der Komprimierung, bis die aktuelle Antwort abgeschlossen ist."
 }

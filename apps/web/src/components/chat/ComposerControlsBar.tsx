@@ -6,6 +6,7 @@ import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
+import { ContextWindowMeter } from "./ContextWindowMeter";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -41,6 +42,9 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
+  contextMeter: ChatComposerProps["contextMeter"];
+  compactDisabled: boolean;
+  onCompactContext: () => void;
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -265,6 +269,15 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      {props.contextMeter ? (
+        <ContextWindowMeter
+          key={props.contextMeter.threadKey}
+          state={props.contextMeter}
+          hidden={composerControlsHidden}
+          disabled={props.compactDisabled}
+          onCompact={props.onCompactContext}
+        />
+      ) : null}
       {composerModelPicker}
 
       <>

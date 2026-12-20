@@ -1560,11 +1560,13 @@ export default function ChatView(props: ChatViewProps) {
     isCompacting,
     runlessWorkStartedAt,
   });
-  const activeContextWindow = deriveLatestContextWindowSnapshot(
-    serverVisibleTurnItems ?? [],
-    activeThreadLiveTokenUsage,
-    activeProviderThread,
-  );
+  const activeContextWindow = activeProviderThread?.contextCompacted
+    ? null
+    : deriveLatestContextWindowSnapshot(
+        serverVisibleTurnItems ?? [],
+        activeThreadLiveTokenUsage,
+        activeProviderThread,
+      );
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
@@ -1776,14 +1778,16 @@ export default function ChatView(props: ChatViewProps) {
     availableEditors,
     openInCwd: gitCwd,
   });
-  const manualCompactionProviderAvailable = hasAvailableCompactionProvider({
-    providers: providerInstanceEntries,
-    driverKind: selectedProvider,
-    instanceId: activeProviderInstanceId,
-    lockedInstanceId: lockedProvider
-      ? (activeRuntime?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null)
-      : null,
-  });
+  const manualCompactionProviderAvailable =
+    activeProviderThread?.supportsManualCompaction ??
+    hasAvailableCompactionProvider({
+      providers: providerInstanceEntries,
+      driverKind: selectedProvider,
+      instanceId: activeProviderInstanceId,
+      lockedInstanceId: lockedProvider
+        ? (activeRuntime?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null)
+        : null,
+    });
   const [resumeCompactionPermanentlyDismissed, setResumeCompactionPermanentlyDismissed] =
     useLocalStorage(
       `t3code:resume-compaction-dismissed:${environmentId}:${activeProviderInstanceId ?? "claudeAgent"}`,
@@ -2603,13 +2607,51 @@ export default function ChatView(props: ChatViewProps) {
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
     providerStatuses,
   );
+  const freshSessionAvailable =
+    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
+  const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
+  const freshSessionPending = freshSessionAvailable && freshSessionArmed;
+  const currentContextSelected =
+    isServerThread &&
+    !freshSessionPending &&
+    pendingHandoff === null &&
+    multipleModelSelections === null &&
+    activeThread?.modelSelection.instanceId === activeProviderInstanceId &&
+    activeThread?.modelSelection.model === activeUsageModel;
+  const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
+  const hasQueuedTurns =
+    queuedRunCount > 0 ||
+    optimisticUserMessages.some(
+      (message) =>
+        message.inputIntent === "queued_turn" &&
+        !serverProjection?.messages.some((committed) => committed.id === message.id),
+    );
+  const queueBlocksCompaction =
+    hasQueuedTurns || serverProjection?.runs.some((run) => run.status === "queued") === true;
+  const supportsCompaction =
+    manualCompactionProviderAvailable &&
+    sideThreadKind === null &&
+    serverProjection?.thread.archivedAt == null &&
+    canOperateThread;
+  const contextMeter =
+    currentContextSelected &&
+    (activeContextWindow || isCompacting || activeProviderThread?.contextCompacted)
+      ? {
+          threadKey: routeThreadKey,
+          usage: activeContextWindow,
+          compacting: isCompacting,
+          supportsCompaction,
+          queued: queueBlocksCompaction,
+          automatic: selectedProvider === "codex" && sideThreadKind === null,
+        }
+      : null;
   const compactThreadUnavailable =
-    !canOperateThread ||
+    !supportsCompaction ||
     !activeThread ||
     !activeThreadHasCompactableConversation ||
     !activeProject ||
-    !isServerThread ||
-    !manualCompactionProviderAvailable ||
+    !currentContextSelected ||
+    queueBlocksCompaction ||
     isWorking ||
     isRevertingCheckpoint ||
     threadDetailLoading ||
@@ -2619,10 +2661,6 @@ export default function ChatView(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0;
   const compactDisabled = compactThreadUnavailable;
-  const freshSessionAvailable =
-    activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
-  const freshSessionArmed = useFreshSessionArmed(routeThreadKey);
-  const freshSessionPending = freshSessionAvailable && freshSessionArmed;
   // The context window is the current conversation's, so neither a handoff destination nor
   // the fresh session armed by /clear inherits it.
   const resumeCompactionTokens =
@@ -3281,16 +3319,6 @@ export default function ChatView(props: ChatViewProps) {
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const hasThreadNow =
     attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
-  const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
-  // The queue control is mounted for every server thread but joins the footer only while it shows
-  // something, by its own rule: an optimistic message stops counting once the server has it.
-  const hasQueuedTurns =
-    queuedRunCount > 0 ||
-    optimisticUserMessages.some(
-      (message) =>
-        message.inputIntent === "queued_turn" &&
-        !serverProjection?.messages.some((committed) => committed.id === message.id),
-    );
   const scrollToEndSummary =
     [
       childInputNow?.waitingLabel ?? null,
@@ -3892,6 +3920,7 @@ export default function ChatView(props: ChatViewProps) {
                                 projectName={activeProject?.title}
                                 compactThreadUnavailable={compactThreadUnavailable}
                                 compactDisabled={compactDisabled}
+                                contextMeter={contextMeter}
                                 resolvedTheme={resolvedTheme}
                                 settings={settings}
                                 keybindings={keybindings}

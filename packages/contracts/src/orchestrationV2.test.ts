@@ -447,6 +447,8 @@ describe("orchestration V2 contracts", () => {
 
     const runtimeThread = decodeOrchestrationV2ProviderThread({
       id: "provider-thread-2",
+      supportsManualCompaction: false,
+      contextCompacted: true,
       driver: "claude",
       providerInstanceId: "claudeAgent",
       providerSessionId: null,
@@ -464,6 +466,8 @@ describe("orchestration V2 contracts", () => {
     });
     expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
     expect(runtimeThread.contextUsage).toBeNull();
+    expect(runtimeThread.supportsManualCompaction).toBe(false);
+    expect(runtimeThread.contextCompacted).toBe(true);
     expect(runtimeThread.nativeMetadata).toBeNull();
   });
 });

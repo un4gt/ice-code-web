@@ -11946,5 +11946,12 @@
   "b7df38b7d8792d78": "Abrir guia",
   "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
   "8ebdc336371e5ca4": "O arquivo enviado expirou.",
-  "ca27205ca369c740": "O arquivo enviado expirou. Remova-o e anexe-o novamente."
+  "ca27205ca369c740": "O arquivo enviado expirou. Remova-o e anexe-o novamente.",
+  "18adec746c7abc8b": "Aguardando o próximo relatório de uso do contexto.",
+  "45213d2886e37869": "Tamanho da janela não informado",
+  "cd4515a073e8b6af": "Compactação automática ao atingir {tokens} tokens.",
+  "8b28a6a61e8034e9": "Total processado",
+  "47233ef369410b52": "Compactar contexto",
+  "a019abd69daa577f": "Aguarde o processamento das mensagens na fila antes de compactar.",
+  "8fd1ca7c30d28167": "Aguarde o fim da resposta atual antes de compactar."
 }

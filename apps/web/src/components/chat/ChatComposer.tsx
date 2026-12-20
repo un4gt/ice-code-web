@@ -248,6 +248,7 @@ import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
 
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+import type { ContextMeterState } from "./ContextWindowMeter";
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
 import { BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
@@ -434,6 +435,7 @@ export interface ChatComposerProps {
 
   compactThreadUnavailable: boolean;
   compactDisabled: boolean;
+  contextMeter?: ContextMeterState | null;
 
   resolvedTheme: "light" | "dark";
   settings: UnifiedSettings;
@@ -2508,17 +2510,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setPrompt(savedValue);
   };
   const saveCitationDraftToPromptStable = useStableCallback(saveCitationDraftToPrompt);
+  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
+  const matchesContext =
+    !freshSessionArmed &&
+    activeThreadModelSelection?.instanceId === selectedModelSelection.instanceId &&
+    activeThreadModelSelection.model === selectedModelSelection.model;
+  const compactBlocked =
+    compactDisabled ||
+    !matchesContext ||
+    isEditingQueuedMessage ||
+    noProviderAvailable ||
+    providerSendBlockReason !== null ||
+    activePendingApproval !== null ||
+    pendingUserInputs.length > 0 ||
+    phase === "running" ||
+    isSendBusy ||
+    !activeThreadId;
   const compactThreadContext = () => {
-    if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
-      compactDisabled ||
-      noProviderAvailable ||
-      activePendingApproval !== null ||
-      pendingUserInputs.length > 0 ||
-      phase === "running" ||
-      isSendBusy ||
-      !activeThreadId
-    ) {
+    if (compactBlocked || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       return;
     }
     onCompactContext();
@@ -2555,7 +2564,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThreadRuns,
   );
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
-  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
   const offeredPromptSuggestion =
     phase !== "running" &&
@@ -2694,6 +2702,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <ComposerControlsBar
       environmentId={environmentId}
+      contextMeter={matchesContext ? props.contextMeter : null}
+      compactDisabled={compactBlocked}
+      onCompactContext={compactThreadContextStable}
       workspaceCwd={gitCwd}
       routeKind={routeKind}
       routeThreadRef={routeThreadRef}

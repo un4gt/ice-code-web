@@ -547,6 +547,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     const context = composerRef.current?.getSendContext();
     if (!context?.providerAvailable) return;
 
+    const compact = text === "/compact";
     const threadId = activeThread.id;
     const messageId = newMessageId();
     const createdAt = new Date().toISOString();
@@ -566,23 +567,30 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       },
     ]);
     scrollToEnd();
-    // Commands settle into a result, so this always runs.
-    const settingsResult = await persistThreadSettingsForNextTurn({
-      threadId,
-      createdAt,
-      ...(localCheckoutBranchMismatch ? { branch: localCheckoutBranchMismatch.currentBranch } : {}),
-      runtimeMode,
-      interactionMode: DEFAULT_INTERACTION_MODE,
-    });
+    // Compaction must not apply a draft's pending branch or reset the thread's plan mode.
+    const settingsResult = compact
+      ? null
+      : await persistThreadSettingsForNextTurn({
+          threadId,
+          createdAt,
+          ...(localCheckoutBranchMismatch
+            ? { branch: localCheckoutBranchMismatch.currentBranch }
+            : {}),
+          runtimeMode,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+        });
     const result =
-      settingsResult._tag === "Failure"
+      settingsResult?._tag === "Failure"
         ? settingsResult
         : await startThreadTurn({
             environmentId,
             input: {
               threadId,
               message: { messageId, role: "user", text, attachments: [] },
-              modelSelection: context.selectedModelSelection,
+              ...(compact ? { dispatchMode: "start" as const } : {}),
+              modelSelection: compact
+                ? activeThread.modelSelection
+                : context.selectedModelSelection,
               runtimeMode,
               interactionMode: DEFAULT_INTERACTION_MODE,
               createdAt,
@@ -595,7 +603,16 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       resetLocalDispatch();
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        setThreadError(threadId, thrownErrorMessage(error, m) ?? failureMessage);
+        const description = thrownErrorMessage(error, m);
+        if (compact) {
+          toastManager.add({
+            type: "error",
+            title: failureMessage,
+            description: description ?? undefined,
+          });
+        } else {
+          setThreadError(threadId, description ?? failureMessage);
+        }
       }
     } else {
       clearUsageLimitsFor(routeThreadKey);

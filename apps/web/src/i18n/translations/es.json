@@ -11941,5 +11941,12 @@
   "b7df38b7d8792d78": "Abrir guía",
   "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
   "8ebdc336371e5ca4": "El archivo subido caducó.",
-  "ca27205ca369c740": "El archivo subido caducó. Quítalo y vuelve a adjuntarlo."
+  "ca27205ca369c740": "El archivo subido caducó. Quítalo y vuelve a adjuntarlo.",
+  "18adec746c7abc8b": "Esperando el próximo informe de uso del contexto.",
+  "45213d2886e37869": "No se ha informado del tamaño de la ventana",
+  "cd4515a073e8b6af": "Compresión automática al llegar a {tokens} tokens.",
+  "8b28a6a61e8034e9": "Total procesado",
+  "47233ef369410b52": "Comprimir contexto",
+  "a019abd69daa577f": "Espera a que se procesen los mensajes en cola antes de comprimir.",
+  "8fd1ca7c30d28167": "Espera a que termine el turno actual antes de comprimir."
 }
