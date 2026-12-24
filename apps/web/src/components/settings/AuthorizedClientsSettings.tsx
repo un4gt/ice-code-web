@@ -1,4 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useSharedEnvironments } from "~/environments/primary/sharedSession";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
@@ -634,6 +636,18 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     reportFailure: false,
   });
   const [dialogOpen, setDialogOpen] = useState(false);
+  const primary = usePrimaryEnvironmentId();
+  const shared = useSharedEnvironments(dialogOpen && primary === environmentId);
+  const [selection, setSelection] = useState<ReadonlyArray<string> | null>(null);
+  const environments = shared?.environments;
+  const selectedEnvironments = selection ?? [environmentId];
+  const validSelection =
+    selectedEnvironments.length > 0 &&
+    (environments
+      ? selectedEnvironments.every((id) =>
+          environments.some((entry) => entry.id === id && entry.online),
+        )
+      : selection === null);
   const pairingDialogSessionRef = useRef(0);
   const [pairingLabel, setPairingLabel] = useState("");
   const [pairingScopes, setPairingScopes] = useState<ReadonlyArray<AuthGrantScope>>([
@@ -649,6 +663,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     setDialogOpen(open);
     if (!open) {
       pairingDialogSessionRef.current += 1;
+      setSelection(null);
       setPairingLabel("");
       setPairingScopes(DEFAULT_PAIRING_SCOPES.filter((scope) => delegatableScopes.includes(scope)));
     }
@@ -657,6 +672,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   const handleCreatePairingLink = async () => {
     if (
       selectedScopes.length === 0 ||
+      !validSelection ||
       !readEnvironmentScope(environmentId, AuthAccessWriteScope) ||
       !selectedScopes.every((scope) => readEnvironmentScope(environmentId, scope))
     )
@@ -666,7 +682,11 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     const trimmedLabel = pairingLabel.trim();
     const result = await createPairingCredential({
       environmentId,
-      input: { ...(trimmedLabel ? { label: trimmedLabel } : {}), scopes: selectedScopes },
+      input: {
+        ...(trimmedLabel ? { label: trimmedLabel } : {}),
+        scopes: selectedScopes,
+        ...(environments ? { environmentIds: selectedEnvironments } : {}),
+      },
     });
     if (result._tag === "Success") {
       onPairingLinkCreated(result.value);
@@ -752,6 +772,40 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 autoFocus
               />
             </label>
+            {environments && environments.length > 0 && (
+              <section className="space-y-2">
+                <h3 className="text-xs font-medium text-foreground">{gt("Environments")}</h3>
+                <div className="divide-y divide-border/60 rounded-lg border border-input bg-muted/25">
+                  {environments.map((entry) => (
+                    <label
+                      key={entry.id}
+                      className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-xs hover:bg-muted/40"
+                    >
+                      <Checkbox
+                        checked={selectedEnvironments.includes(entry.id)}
+                        disabled={
+                          isCreatingPairingLink ||
+                          (!entry.online && !selectedEnvironments.includes(entry.id))
+                        }
+                        onCheckedChange={(checked) =>
+                          setSelection(
+                            checked === true
+                              ? [...selectedEnvironments, entry.id]
+                              : selectedEnvironments.filter((id) => id !== entry.id),
+                          )
+                        }
+                      />
+                      <span className="truncate">{entry.label}</span>
+                      {!entry.online && (
+                        <span className="text-muted-foreground">
+                          {gt("Offline", { $context: "connection status" })}
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              </section>
+            )}
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
@@ -846,7 +900,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               <T>Cancel</T>
             </Button>
             <Button
-              disabled={isCreatingPairingLink || selectedScopes.length === 0}
+              disabled={isCreatingPairingLink || !validSelection || selectedScopes.length === 0}
               onClick={() => void handleCreatePairingLink()}
             >
               {isCreatingPairingLink ? gt("Creating…") : gt("Create link")}

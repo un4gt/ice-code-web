@@ -6,8 +6,15 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 
-const state = vi.hoisted(() => ({ respond: vi.fn(), approvalsAtom: null as unknown }));
+const state = vi.hoisted(() => ({
+  respond: vi.fn(),
+  approvalsAtom: null as unknown,
+  offline: false,
+}));
 
+vi.mock("../../state/environments", () => ({
+  useEnvironment: () => ({ connection: { phase: state.offline ? "offline" : "connected" } }),
+}));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.respond }));
 vi.mock("../../state/threads", () => ({
@@ -18,6 +25,7 @@ vi.mock("../../state/threads", () => ({
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 
 function setup() {
+  state.offline = false;
   state.respond.mockReset();
   state.respond
     .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Child environment offline"))))
@@ -41,6 +49,14 @@ function setup() {
   ]);
   return thread;
 }
+
+it("keeps a cached approval visible but disables decisions on an offline child", async () => {
+  const thread = setup();
+  state.offline = true;
+  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await expect.element(screen.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
+  expect(state.respond).not.toHaveBeenCalled();
+});
 
 it("shows a failed decision and clears the error when the user retries", async () => {
   const thread = setup();

@@ -11948,5 +11948,21 @@
   "8b28a6a61e8034e9": "Total procesado",
   "47233ef369410b52": "Comprimir contexto",
   "a019abd69daa577f": "Espera a que se procesen los mensajes en cola antes de comprimir.",
-  "8fd1ca7c30d28167": "Espera a que termine el turno actual antes de comprimir."
+  "8fd1ca7c30d28167": "Espera a que termine el turno actual antes de comprimir.",
+  "109483cea1daace4": "Sin conversaciones",
+  "ad527757b131a659": "Cambiar de entorno",
+  "b7e6b5a9a7468bb9": "Elige un entorno y un proyecto",
+  "750decc34468ae22": "Buscar entornos, hosts o conversaciones recientes",
+  "a36901a14c02f587": "Fijar arriba",
+  "eca51d1d9f24d31a": "No hay entornos coincidentes",
+  "3bb2cd5cac4a5f37": "En línea",
+  "876e7a8c229f3d07": "Desfijar",
+  "3ecb765ba094e7fc": "Actual",
+  "3230476a9da75354": "Sin proyectos",
+  "b2be70822d55f16a": "Abrir",
+  "5d435671ddebf065": "Volver",
+  "692a4415017496eb": "No hay conversaciones en caché para {name}",
+  "761e4fb2735c0844": "Volver a {name}",
+  "0cce12474a233ac7": "Más entornos",
+  "045741aa62df51f8": "Todos"
 }

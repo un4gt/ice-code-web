@@ -11962,5 +11962,21 @@
   "8b28a6a61e8034e9": "Total processed",
   "47233ef369410b52": "Compact context",
   "a019abd69daa577f": "Wait for queued messages to finish before compacting.",
-  "8fd1ca7c30d28167": "Wait for the current turn to finish before compacting."
+  "8fd1ca7c30d28167": "Wait for the current turn to finish before compacting.",
+  "109483cea1daace4": "No threads",
+  "ad527757b131a659": "Switch environment",
+  "b7e6b5a9a7468bb9": "Choose an environment and project",
+  "750decc34468ae22": "Search environments, hosts or recent threads",
+  "a36901a14c02f587": "Pin to top",
+  "eca51d1d9f24d31a": "No matching environments",
+  "3bb2cd5cac4a5f37": "Online",
+  "876e7a8c229f3d07": "Unpin",
+  "3ecb765ba094e7fc": "Current",
+  "3230476a9da75354": "No projects",
+  "b2be70822d55f16a": "Open",
+  "5d435671ddebf065": "Switch back",
+  "692a4415017496eb": "No cached threads for {name}",
+  "761e4fb2735c0844": "Switch back to {name}",
+  "0cce12474a233ac7": "More environments",
+  "045741aa62df51f8": "All"
 }

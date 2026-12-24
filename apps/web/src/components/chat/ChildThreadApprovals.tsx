@@ -9,12 +9,16 @@ import {
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
+import { useEnvironment } from "../../state/environments";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 
 function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
-  const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
+  const environment = useEnvironment(entry.thread.environmentId);
+  const canRespond =
+    useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope) &&
+    environment?.connection.phase === "connected";
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
   const messages = useMessages();

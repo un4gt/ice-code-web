@@ -99,6 +99,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
       replace?: boolean;
+      environmentSelection?: "manual";
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
     },
@@ -112,6 +113,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const {
       getComposerDraft,
       getDraftSessionByLogicalProjectKey,
+      getDraftSessionByProjectRef,
       getDraftSession,
       getDraftThread,
       applyStickyState,
@@ -129,17 +131,26 @@ export function createNewThreadHandler(router: AnyRouter) {
     const requestingRouteHref = router.state.location.href;
     const routeChangedSinceRequest = () => router.state.location.href !== requestingRouteHref;
     const currentRouteTarget = getCurrentRouteTarget();
-    const carrySourceShell =
-      currentRouteTarget?.kind === "server" ? readThreadShell(currentRouteTarget.threadRef) : null;
-    const carrySourceDraft =
+    const manual = options?.environmentSelection === "manual";
+    const currentDraft =
       currentRouteTarget?.kind === "draft" ? getDraftSession(currentRouteTarget.draftId) : null;
-    const carrySourceComposer = currentRouteTarget
-      ? getComposerDraft(
-          currentRouteTarget.kind === "server"
-            ? currentRouteTarget.threadRef
-            : currentRouteTarget.draftId,
-        )
-      : null;
+    const sourceEnvironmentId =
+      currentRouteTarget?.kind === "server"
+        ? currentRouteTarget.threadRef.environmentId
+        : currentDraft?.environmentId;
+    const carryFromCurrent = !manual || sourceEnvironmentId === projectRef.environmentId;
+    const carrySourceShell =
+      carryFromCurrent && currentRouteTarget?.kind === "server"
+        ? readThreadShell(currentRouteTarget.threadRef)
+        : null;
+    const carrySourceComposer =
+      carryFromCurrent && currentRouteTarget
+        ? getComposerDraft(
+            currentRouteTarget.kind === "server"
+              ? currentRouteTarget.threadRef
+              : currentRouteTarget.draftId,
+          )
+        : null;
     const composerActiveProvider = draftModelSelectionApplies(
       carrySourceComposer,
       threadHasStarted(carrySourceShell),
@@ -153,8 +164,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const carryInteractionMode =
       carrySourceComposer?.interactionMode ??
       carrySourceShell?.interactionMode ??
-      carrySourceDraft?.interactionMode ??
-      null;
+      (carryFromCurrent ? (currentDraft?.interactionMode ?? null) : null);
     const project = projects.find(
       (candidate) =>
         candidate.id === projectRef.projectId &&
@@ -200,13 +210,24 @@ export function createNewThreadHandler(router: AnyRouter) {
       // Ice Code launches threads directly in the project root (worktree launch is unsupported).
       return "local";
     };
-    const logicalProjectKey = project
-      ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
-      : scopedProjectKey(projectRef);
+    // A shared mapping would let the draft store evict an empty draft on the other machine.
+    const logicalProjectKey =
+      project && !manual
+        ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
+        : scopedProjectKey(projectRef);
+    const manualTarget = manual
+      ? { environmentSelection: "manual" as const, loadBalancedEnvironmentId: null }
+      : null;
+    // A grouped project can point at another machine's draft, even during navigation.
+    const destinationDraft = () => {
+      const draft = getDraftSessionByLogicalProjectKey(logicalProjectKey);
+      if (draft?.environmentId === projectRef.environmentId) return draft;
+      return manual ? getDraftSessionByProjectRef(projectRef) : null;
+    };
     // Another opener (home's own first-project draft) may have reached this project's draft first.
     // Matches lag the location during a navigation, so compare against the location.
     const resultIfAbandoned = () => {
-      const draft = getDraftSessionByLogicalProjectKey(logicalProjectKey);
+      const draft = destinationDraft();
       if (draft === null || draft.promotedTo != null || readProject(projectRef) === null) {
         return null;
       }
@@ -222,7 +243,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const hasWorktreePathOption = options?.worktreePath !== undefined;
     const hasEnvModeOption = options?.envMode !== undefined;
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
-    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey);
+    const storedDraftThread = destinationDraft();
     const storedDraftThreadRef = storedDraftThread
       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
       : null;
@@ -244,7 +265,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
       ? currentRouteTarget.kind === "server"
         ? getDraftThread(currentRouteTarget.threadRef)
-        : getDraftSession(currentRouteTarget.draftId)
+        : currentDraft
       : null;
     if (emptyStoredDraftThread) {
       return (async () => {
@@ -268,9 +289,7 @@ export function createNewThreadHandler(router: AnyRouter) {
             routeTargetNow.draftId === emptyStoredDraftThread.draftId;
           const promotedMeanwhile =
             storedDraftThreadRef !== null && readThreadShell(storedDraftThreadRef) !== null;
-          const remappedMeanwhile =
-            getDraftSessionByLogicalProjectKey(logicalProjectKey)?.draftId !==
-            emptyStoredDraftThread.draftId;
+          const remappedMeanwhile = destinationDraft()?.draftId !== emptyStoredDraftThread.draftId;
           const investedMeanwhile = composerDraftHasUserContent(
             getComposerDraft(emptyStoredDraftThread.draftId),
           );
@@ -314,6 +333,7 @@ export function createNewThreadHandler(router: AnyRouter) {
           emptyStoredDraftThread.draftId,
           {
             threadId: emptyStoredDraftThread.threadId,
+            ...manualTarget,
             ...workspaceContext,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
@@ -344,6 +364,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       latestActiveDraftThread &&
       currentRouteTarget?.kind === "draft" &&
       latestActiveDraftThread.logicalProjectKey === logicalProjectKey &&
+      latestActiveDraftThread.environmentId === projectRef.environmentId &&
       latestActiveDraftThread.promotedTo == null &&
       !composerDraftHasUserContent(getComposerDraft(currentRouteTarget.draftId))
     ) {
@@ -357,6 +378,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       }
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, currentRouteTarget.draftId, {
         threadId: latestActiveDraftThread.threadId,
+        ...manualTarget,
         createdAt: latestActiveDraftThread.createdAt,
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
@@ -378,7 +400,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         return resultIfAbandoned();
       }
       // Reuse drafts registered while awaiting so their pending navigation cannot lose them.
-      const racedDraft = getDraftSessionByLogicalProjectKey(logicalProjectKey);
+      const racedDraft = destinationDraft();
       if (
         racedDraft &&
         racedDraft.draftId !== storedDraftThread?.draftId &&
@@ -386,6 +408,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       ) {
         setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, racedDraft.draftId, {
           threadId: racedDraft.threadId,
+          ...manualTarget,
           createdAt: racedDraft.createdAt,
           runtimeMode: racedDraft.runtimeMode,
           interactionMode: racedDraft.interactionMode,
@@ -401,6 +424,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       }
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId, {
         threadId,
+        ...manualTarget,
         createdAt,
         branch: options?.branch ?? null,
         worktreePath: options?.worktreePath ?? null,

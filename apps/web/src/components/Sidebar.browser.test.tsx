@@ -1,4 +1,7 @@
 import appCss from "../index.css?inline";
+import { useLocation } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as shelfHooks from "../state/olderSettledShelf";
@@ -14,13 +17,19 @@ import {
 } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
-import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useHandleNewThread, useNewThreadHandler } from "../hooks/useHandleNewThread";
+import {
+  readEnvironment,
+  useEnvironments,
+  type EnvironmentPresentation,
+} from "../state/environments";
+import { EnvironmentSwitcherProvider, EnvironmentTitleButton } from "./sidebar/EnvironmentSwitcher";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
@@ -40,6 +49,7 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
   return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
 });
 vi.mock("../state/entities", { spy: true });
+vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
@@ -202,6 +212,133 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+it("switches between scoped sessions and creates on the chosen online machine", async () => {
+  using stack = new DisposableStack();
+  const store = useComposerDraftStore.getState();
+  stack.defer(() => useComposerDraftStore.setState(store, true));
+  const pinKey = "ice:sidebar:pinned-environments";
+  const oldPins = localStorage.getItem(pinKey);
+  stack.defer(() =>
+    oldPins === null ? localStorage.removeItem(pinKey) : localStorage.setItem(pinKey, oldPins),
+  );
+  localStorage.removeItem(pinKey);
+  const environments = ["local", "lab", "remote", "away"].map((label): EnvironmentPresentation => {
+    const environmentId = EnvironmentId.make(label);
+    const target = new PrimaryConnectionTarget({
+      environmentId,
+      label,
+      httpBaseUrl: "https://" + label + ".example",
+      wsBaseUrl: "wss://" + label + ".example",
+    });
+    return {
+      environmentId,
+      label,
+      displayUrl: target.httpBaseUrl,
+      relayManaged: false,
+      entry: { target, profile: Option.none(), enabled: true },
+      connection: { phase: label === "away" ? "offline" : "connected", error: null, traceId: null },
+      serverConfig: null,
+      refusedRouteIds: [],
+    };
+  });
+  const projects = environments.map(({ environmentId }) => ({ ...project("web"), environmentId }));
+  const threads = projects.map(({ environmentId, id }) => ({
+    ...threadShell(id, 0),
+    environmentId,
+    title: "Build on " + environmentId,
+    hasPendingApprovals: environmentId === "remote",
+  }));
+  const start = vi.fn().mockResolvedValue(null);
+  vi.mocked(useNewThreadHandler).mockReturnValue(start);
+  vi.mocked(useEnvironments).mockReturnValue({
+    environments,
+    isReady: true,
+    networkStatus: "online",
+    presentationById: new Map(),
+  });
+  vi.mocked(readEnvironment).mockImplementation(
+    (id) => environments.find((entry) => entry.environmentId === id) ?? null,
+  );
+  vi.mocked(readEnvironmentScope).mockReturnValue(true);
+  vi.mocked(useProjects).mockReturnValue(projects);
+  vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+  vi.mocked(useThreadRouteTarget).mockImplementation(function useTestRoute() {
+    const path = useLocation().pathname;
+    const [, environmentId, threadId] = path.split("/");
+    if (environmentId === "draft") return { kind: "draft", draftId: DraftId.make(threadId!) };
+    return {
+      kind: "server",
+      threadRef: scopeThreadRef(EnvironmentId.make(environmentId!), ThreadId.make(threadId!)),
+    };
+  });
+  const draft = DraftId.make("local-prompt");
+  store.setProjectDraftThreadId(
+    scopeProjectRef(projects[0]!.environmentId, projects[0]!.id),
+    draft,
+    { threadId: ThreadId.make("new-local") },
+  );
+  store.setPrompt(draft, "Keep this local");
+  await using screen = await render(
+    <SidebarProvider>
+      <style>{appCss}</style>
+      <EnvironmentSwitcherProvider enabled>
+        <div style={{ width: 304 }}>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+        <EnvironmentTitleButton />
+      </EnvironmentSwitcherProvider>
+    </SidebarProvider>,
+    { router: "/draft/local-prompt" },
+  );
+  const all = screen.getByRole("button", { name: "All", exact: true });
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByText("Build on remote")).toBeInTheDocument();
+  const more = screen.getByRole("button", {
+    name: /More environments.*\+2.*Pending Approval.*remote/,
+  });
+  await userEvent.click(more);
+  await expect.element(page.getByRole("button", { name: "Pin to top · lab" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Pin to top · lab" }));
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Control>}{Shift>}e{/Shift}{/Control}");
+  const search = page.getByRole("combobox", { name: /Search environments/ });
+  await expect.element(search).toHaveFocus();
+  await userEvent.fill(search, "remote.example");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(screen.router!.state.location.pathname).toBe("/remote/thread-0"));
+  await expect
+    .element(screen.getByRole("button", { name: /^remote ·/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByRole("button", { name: /^lab ·.*Pinned/ })).toBeInTheDocument();
+  await expect.element(screen.getByText("Build on lab")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Keep this local")).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: /Switch environment · remote/ }))
+    .toBeInTheDocument();
+  await userEvent.keyboard("{Control>}`{/Control}");
+  await vi.waitFor(() =>
+    expect(screen.router!.state.location.pathname).toBe("/draft/local-prompt"),
+  );
+  expect(store.getComposerDraft(draft)?.prompt).toBe("Keep this local");
+  await userEvent.click(screen.getByRole("button", { name: /Switch environment · local/ }));
+  await expect.element(search).toHaveFocus();
+  await userEvent.fill(search, "Build on away");
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  await vi.waitFor(() => expect(screen.router!.state.location.pathname).toBe("/away/thread-0"));
+  await expect
+    .element(screen.getByRole("button", { name: /^away ·.*Offline/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(all);
+  await expect.element(screen.getByText("Build on remote")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "New thread", exact: true }));
+  await expect.element(page.getByRole("option", { name: /away/ })).toBeDisabled();
+  await userEvent.click(page.getByRole("option", { name: /remote/ }));
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    { environmentId: "remote", projectId: "web" },
+    { environmentSelection: "manual" },
+  );
+});
 
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads

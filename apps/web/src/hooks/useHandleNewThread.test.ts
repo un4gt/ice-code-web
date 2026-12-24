@@ -35,16 +35,20 @@ const testState = vi.hoisted(() => {
   const draftStore = {
     getComposerDraft: vi.fn((draftId: string) => ({ draftId })),
     getDraftSessionByLogicalProjectKey: vi.fn(() => storedDraft),
+    getDraftSessionByProjectRef: vi.fn((ref: { environmentId: string }) =>
+      storedDraft?.environmentId === ref.environmentId ? storedDraft : null,
+    ),
     getDraftSession: vi.fn(() =>
       openDraftRoute === null
         ? null
         : {
             logicalProjectKey: "remote-project",
+            environmentId: storedDraft?.environmentId ?? "environment-ssh",
             promotedTo: null,
             threadId: "thread-open",
             createdAt: "2026-01-01T00:00:00.000Z",
             runtimeMode: "full-access",
-            interactionMode: "default",
+            interactionMode: "plan",
           },
     ),
     getDraftThread: vi.fn(() => null),
@@ -258,6 +262,30 @@ vi.mock("../uiStateStore", () => ({
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
 
 import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
+
+it("keeps another environment's empty draft when targeting a grouped project", async () => {
+  testState.reset({
+    draftId: "draft-local",
+    environmentId: "environment-primary",
+    promotedTo: null,
+    threadId: "thread-local",
+  });
+  testState.openEmptyDraft("draft-local");
+  const opened = await useNewThreadHandler()(
+    { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+    { environmentSelection: "manual" },
+  );
+  expect(opened?.draftId).toBe("draft-delayed");
+  expect(testState.draftStore.setLogicalProjectDraftThreadId.mock.calls[0]?.[3]).not.toHaveProperty(
+    "interactionMode",
+  );
+  expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
+    "environment-ssh:project-remote",
+    expect.objectContaining({ environmentId: "environment-ssh" }),
+    "draft-delayed",
+    expect.objectContaining({ environmentSelection: "manual", loadBalancedEnvironmentId: null }),
+  );
+});
 
 describe.each([
   ["new", null],

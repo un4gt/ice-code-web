@@ -11953,5 +11953,21 @@
   "8b28a6a61e8034e9": "Total traité",
   "47233ef369410b52": "Compresser le contexte",
   "a019abd69daa577f": "Attendez que les messages en attente soient traités avant de compresser.",
-  "8fd1ca7c30d28167": "Attendez la fin de la réponse en cours avant de compresser."
+  "8fd1ca7c30d28167": "Attendez la fin de la réponse en cours avant de compresser.",
+  "109483cea1daace4": "Aucune conversation",
+  "ad527757b131a659": "Changer d’environnement",
+  "b7e6b5a9a7468bb9": "Choisir un environnement et un projet",
+  "750decc34468ae22": "Rechercher un environnement, un hôte ou une conversation récente",
+  "a36901a14c02f587": "Épingler en haut",
+  "eca51d1d9f24d31a": "Aucun environnement correspondant",
+  "3bb2cd5cac4a5f37": "En ligne",
+  "876e7a8c229f3d07": "Désépingler",
+  "3ecb765ba094e7fc": "Actuel",
+  "3230476a9da75354": "Aucun projet",
+  "b2be70822d55f16a": "Ouvrir",
+  "5d435671ddebf065": "Revenir",
+  "692a4415017496eb": "Aucune conversation en cache pour {name}",
+  "761e4fb2735c0844": "Revenir à {name}",
+  "0cce12474a233ac7": "Autres environnements",
+  "045741aa62df51f8": "Tous"
 }

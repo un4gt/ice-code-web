@@ -518,6 +518,7 @@ export const AuthRevokeConnectDeviceResult = Schema.Struct({
 export type AuthRevokeConnectDeviceResult = typeof AuthRevokeConnectDeviceResult.Type;
 
 const pairingCredentialFields = {
+  environmentIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   label: Schema.optionalKey(TrimmedNonEmptyString),
   scopes: Schema.optionalKey(AuthGrantScopes),
 };
@@ -535,6 +536,18 @@ export const AuthCreatePairingCredentialInput = Schema.Union([
   }),
 ]);
 export type AuthCreatePairingCredentialInput = typeof AuthCreatePairingCredentialInput.Type;
+
+export const SharedSessionEnvironments = Schema.Struct({
+  activeEnvironmentId: TrimmedNonEmptyString,
+  environments: Schema.Array(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      label: Schema.String,
+      online: Schema.Boolean,
+    }),
+  ),
+});
+export type SharedSessionEnvironments = typeof SharedSessionEnvironments.Type;
 
 export const AuthSessionState = Schema.Struct({
   authenticated: Schema.Boolean,

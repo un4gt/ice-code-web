@@ -79,7 +79,7 @@ export function ThreadRouteView({
     serverThreadRef ? store.getDraftIdByRef(serverThreadRef) : null,
   );
   // The ChatView that carried a draft keeps its key through the redirect to its thread, and only
-  // until the route leaves that thread, so later visits reuse the shared unkeyed ChatView.
+  // until the route leaves that thread. Other visits reuse ChatView within one environment.
   const [handoffKey, setHandoffKey] = useState<{ threadKey: string; key: string } | null>(null);
   const nextHandoffKey =
     draftId !== null && draftSession === null && draftRedirect
@@ -216,7 +216,7 @@ export function ThreadRouteView({
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
     view = (
       <ChatView
-        key={nextHandoffKey?.key}
+        key={nextHandoffKey?.key ?? `environment:${target.threadRef.environmentId}`}
         environmentId={target.threadRef.environmentId}
         threadId={target.threadRef.threadId}
         routeKind="server"
