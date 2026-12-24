@@ -1,26 +1,32 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   AuthDiagnosticsReadScope,
   USAGE_CONTRACT_VERSION,
   WS_METHODS,
-  type EnvironmentId,
+  EnvironmentId,
+  UsageReadError,
+  type AuthSessionId,
+  type SharedSessionEnvironments,
   type UsageBucket,
   type UsageSummary,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
 import { isSupportedWsOperation } from "@t3tools/client-runtime/rpc";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { refreshUsage, usageSummaryInput } from "@t3tools/client-runtime/state/usage";
 import { resolveUsageAccess } from "@t3tools/client-runtime/state/usage-access";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 
 import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
-import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readSharedUsage } from "../environments/primary/sharedSession";
+import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
-import { environmentSession, readEnvironmentScope } from "./session";
+import { environmentSession, sessionHasScope } from "./session";
 import { m } from "../i18n/messages";
 
 export interface EnvironmentUsageStatus {
@@ -29,43 +35,166 @@ export interface EnvironmentUsageStatus {
   readonly isPending: boolean;
   readonly canReadDiagnostics: boolean;
   readonly isConnected: boolean;
+  readonly sharedOnly: boolean;
+  readonly sessionId?: AuthSessionId | undefined;
   readonly error: string | null;
   readonly summary: UsageSummary | null;
 }
 
+function usageWindow(input: UsageSummaryInput) {
+  return {
+    sinceDay: input.sinceDay,
+    untilDay: input.untilDay,
+    timeZone: input.timeZone,
+    resolution: input.resolution,
+    sinceTime: input.sinceTime,
+    untilTime: input.untilTime,
+  };
+}
+
+const sharedSummaryAtom = Atom.family((key: string) => {
+  const { environmentId, input } = JSON.parse(key) as {
+    environmentId: EnvironmentId;
+    input: UsageSummaryInput;
+  };
+  // Keep a scan alive across React's handoff from reading a new selection to subscribing to it.
+  return Atom.make(
+    Effect.tryPromise({
+      try: (signal) => readSharedUsage(environmentId, input, signal),
+      catch: (cause) =>
+        new UsageReadError({
+          reason: "scanFailed",
+          detail: "Could not read shared usage",
+          cause,
+        }),
+    }),
+  ).pipe(Atom.setIdleTTL(1_000));
+});
+
+function sharedSummary(
+  environmentId: EnvironmentId,
+  input: UsageSummaryInput,
+  sessionId: AuthSessionId | undefined,
+) {
+  return sharedSummaryAtom(JSON.stringify({ environmentId, input: usageWindow(input), sessionId }));
+}
+
 const usageByWindowAtom = Atom.family((windowKey: string) =>
   Atom.make((get): readonly EnvironmentUsageStatus[] => {
-    const input = JSON.parse(windowKey) as UsageSummaryInput;
+    const { input, ids, shared } = JSON.parse(windowKey) as {
+      input: UsageSummaryInput;
+      ids: EnvironmentId[] | null;
+      shared: SharedSessionEnvironments | null;
+    };
+    const selected = ids === null ? null : new Set(ids);
     const presentations = get(environmentPresentations.presentationsAtom);
+    const targets = new Map(
+      [...presentations].map(([id, presentation]) => [
+        id,
+        {
+          label:
+            presentation.entry.target.label.trim() ||
+            presentation.serverConfig?.environment.label ||
+            id,
+          phase: presentation.connection.phase,
+          sharedOnly: false,
+          grantEnvironmentId: id,
+        },
+      ]),
+    );
+    const primary = shared && get(primaryEnvironmentIdAtom);
+    if (shared && primary !== null) {
+      for (const entry of shared.environments) {
+        const id = EnvironmentId.make(entry.id);
+        const existing = targets.get(id);
+        if (existing) {
+          if (id === primary && entry.label.trim()) existing.label = entry.label.trim();
+          continue;
+        }
+        targets.set(id, {
+          label: entry.label.trim() || id,
+          phase: entry.online ? "connected" : "offline",
+          sharedOnly: true,
+          grantEnvironmentId: primary,
+        });
+      }
+    }
 
     const statuses: EnvironmentUsageStatus[] = [];
-    for (const [environmentId, presentation] of presentations) {
-      const isConnected = presentation.connection.phase === "connected";
-      const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
-      const access = resolveUsageAccess({
-        connectionPhase: presentation.connection.phase,
-        session: AsyncResult.getOrElse(sessionResult, () => null),
-        hasSessionError: sessionResult._tag === "Failure",
-      });
+    for (const [environmentId, { label, phase, sharedOnly, grantEnvironmentId }] of targets) {
+      const base = {
+        environmentId,
+        label,
+        sharedOnly,
+        isConnected: phase === "connected",
+        summary: null,
+      };
+      if (phase !== "connected") {
+        const isPending = phase === "connecting" || phase === "reconnecting";
+        statuses.push({
+          ...base,
+          canReadDiagnostics: false,
+          isPending,
+          error: isPending ? null : m(msg("Offline")),
+        });
+        continue;
+      }
+      // The cookie's grant gates shared reads. The gateway checks the requested destination as well.
+      const sessionResult = get(environmentSession.sessionStateAtom(grantEnvironmentId));
+      const session = AsyncResult.getOrElse(sessionResult, () => null);
+      const access = resolveUsageAccess(
+        {
+          connectionPhase: phase,
+          session,
+          hasSessionError: sessionResult._tag === "Failure",
+        },
+        m,
+      );
       if (!access.canReadDiagnostics) {
         statuses.push({
-          environmentId,
-          label: presentation.entry.target.label,
-          isConnected,
+          ...base,
           ...access,
-          summary: null,
+          error:
+            session && sessionResult._tag !== "Failure"
+              ? m(msg("Requires diagnostics:read"))
+              : access.error,
+        });
+        continue;
+      }
+      if (selected !== null && !selected.has(environmentId)) {
+        statuses.push({ ...base, ...access });
+        continue;
+      }
+      if (sharedOnly) {
+        const result = get(sharedSummary(environmentId, input, session?.sessionId));
+        const response = result._tag === "Success" ? result.value : null;
+        const denied = response?.status === 403;
+        const expired = response?.status === 401;
+        const offline = response?.status === 503;
+        const failed = result._tag === "Failure" || response?.summary === null;
+        statuses.push({
+          ...base,
+          sessionId: session?.sessionId,
+          isConnected: !offline,
+          canReadDiagnostics: !denied && !expired,
+          isPending: result.waiting,
+          error: denied
+            ? m(msg("Requires diagnostics:read"))
+            : offline
+              ? m(msg("Offline"))
+              : failed
+                ? m(msg("This environment could not report usage."))
+                : null,
+          summary: response?.summary ?? null,
         });
         continue;
       }
       if (!isSupportedWsOperation(WS_METHODS.serverGetUsageSummary)) {
         statuses.push({
-          environmentId,
-          label: presentation.entry.target.label,
+          ...base,
           isPending: false,
-          canReadDiagnostics: true,
-          isConnected,
+          canReadDiagnostics: false,
           error: m(msg("Usage summaries are not supported by this Ice Code server.")),
-          summary: null,
         });
         continue;
       }
@@ -78,20 +207,18 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           ),
         }),
       );
-      const summary = AsyncResult.getOrElse(result, () => null);
       statuses.push({
-        environmentId,
-        label: presentation.entry.target.label,
+        ...base,
+        sessionId: session?.sessionId,
         isPending: result.waiting,
         canReadDiagnostics: true,
-        isConnected,
         error:
           result._tag === "Failure" ? m(msg("This environment could not report usage.")) : null,
-        summary,
+        summary: result._tag === "Success" ? result.value : null,
       });
     }
     return statuses;
-  }).pipe(Atom.withLabel(`web-usage:window:${windowKey}`)),
+  }).pipe(Atom.setIdleTTL(0), Atom.withLabel("web-usage:window")),
 );
 
 export interface UsageView {
@@ -150,106 +277,96 @@ function withoutProviders(
   );
 }
 
-function deriveSelection(
-  environments: readonly EnvironmentUsageStatus[],
-  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
-  hiddenProviders: ReadonlySet<UsageProviderKind>,
-) {
-  const selectedEnvironments =
-    selectedEnvironmentIds === null
-      ? environments
-      : environments.filter((environment) => selectedEnvironmentIds.has(environment.environmentId));
-  return {
-    environments,
-    selectedEnvironmentIds,
-    hiddenProviders,
-    selectedEnvironments,
-    merged: mergeAnsweredUsage(withoutProviders(selectedEnvironments, hiddenProviders)),
-  };
-}
-
 export function useUsage(
   input: UsageSummaryInput,
   selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
   hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
+  shared: SharedSessionEnvironments | null = null,
 ): UsageView {
-  const windowKey = JSON.stringify({
-    sinceDay: input.sinceDay,
-    untilDay: input.untilDay,
-    timeZone: input.timeZone,
-    resolution: input.resolution,
-    sinceTime: input.sinceTime,
-    untilTime: input.untilTime,
-  });
-  const atom = usageByWindowAtom(windowKey);
-  const environments = useAtomValue(atom);
-  // Identity-based render sync needs a derivation retained by inputs across renders.
-  const [derived, setDerived] = useState(() =>
-    deriveSelection(environments, selectedEnvironmentIds, hiddenProviders),
+  const registry = useContext(RegistryContext);
+  const ids = selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds].sort();
+  const windowKey = JSON.stringify({ input: usageWindow(input), ids, shared });
+  const environments = useAtomValue(usageByWindowAtom(windowKey));
+  const selectedEnvironments =
+    selectedEnvironmentIds === null
+      ? environments
+      : environments.filter(({ environmentId }) => selectedEnvironmentIds.has(environmentId));
+  const merged = mergeAnsweredUsage(withoutProviders(selectedEnvironments, hiddenProviders));
+
+  const refresh = async (nextInput = input) => {
+    const direct: EnvironmentId[] = [];
+    const requests = [];
+    for (const entry of selectedEnvironments) {
+      if (!entry.canReadDiagnostics) continue;
+      const grantEnvironmentId = entry.sharedOnly
+        ? registry.get(primaryEnvironmentIdAtom)
+        : entry.environmentId;
+      if (grantEnvironmentId === null) continue;
+      const session = registry.get(environmentSession.sessionStateAtom(grantEnvironmentId));
+      if (!sessionHasScope(session, AuthDiagnosticsReadScope)) continue;
+      if (entry.sharedOnly) {
+        if (session._tag !== "Success" || session.value.sessionId !== entry.sessionId) continue;
+        requests.push(
+          executeAtomQuery(
+            registry,
+            sharedSummary(entry.environmentId, nextInput, entry.sessionId),
+            {
+              refresh: true,
+              reportFailure: false,
+            },
+          ),
+        );
+      } else {
+        direct.push(entry.environmentId);
+      }
+    }
+    await Promise.all([
+      ...requests,
+      refreshUsage({
+        registry,
+        server: serverEnvironment,
+        presentations: environmentPresentations,
+        environmentIds: direct,
+        input: nextInput,
+      }),
+    ]);
+  };
+
+  const answered = selectedEnvironments.some((entry) => entry.summary !== null);
+  const stillReporting = selectedEnvironments.some(
+    (entry) => entry.summary === null && entry.error === null,
   );
-  let current = derived;
-  if (
-    derived.environments !== environments ||
-    derived.selectedEnvironmentIds !== selectedEnvironmentIds ||
-    derived.hiddenProviders !== hiddenProviders
-  ) {
-    current = deriveSelection(environments, selectedEnvironmentIds, hiddenProviders);
-    setDerived(current);
-  }
-  const { selectedEnvironments, merged } = current;
-
-  const refresh = (nextInput?: UsageSummaryInput) =>
-    refreshUsage({
-      registry: appAtomRegistry,
-      server: serverEnvironment,
-      presentations: environmentPresentations,
-      environmentIds: selectedEnvironments
-        .filter(
-          (environment) =>
-            environment.canReadDiagnostics &&
-            readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
-        )
-        .map(({ environmentId }) => environmentId),
-      input: nextInput ?? (JSON.parse(windowKey) as UsageSummaryInput),
-    });
-
-  const answeredCount = selectedEnvironments.filter(
-    (environment) => environment.summary !== null,
-  ).length;
-  const stillReporting = selectedEnvironments.filter(
-    (environment) => environment.summary === null && environment.error === null,
-  ).length;
-  const isPending = answeredCount === 0 && stillReporting > 0;
-
+  const isPending = !answered && stillReporting;
+  // A previous window is only safe while the same selection and grants are still reporting.
+  const scopeKey = JSON.stringify([
+    ids,
+    [...hiddenProviders],
+    selectedEnvironments
+      .filter((entry) => entry.canReadDiagnostics && !entry.error)
+      .map((entry) => [entry.environmentId, entry.sharedOnly, entry.sessionId]),
+  ]);
   const [lastAnswered, setLastAnswered] = useState<
     | (NonNullable<UsageView["shown"]> & {
-        readonly selection: typeof selectedEnvironmentIds;
-        readonly hidden: typeof hiddenProviders;
+        readonly environments: typeof environments;
+        readonly scopeKey: string;
       })
     | null
   >(null);
   if (
-    answeredCount > 0 &&
-    (lastAnswered?.merged !== merged ||
+    answered &&
+    (lastAnswered?.environments !== environments ||
       lastAnswered.window !== input ||
-      lastAnswered.selection !== selectedEnvironmentIds ||
-      lastAnswered.hidden !== hiddenProviders)
+      lastAnswered.scopeKey !== scopeKey)
   ) {
-    setLastAnswered({
-      window: input,
-      merged,
-      selection: selectedEnvironmentIds,
-      hidden: hiddenProviders,
-    });
+    setLastAnswered({ window: input, merged, environments, scopeKey });
+  } else if (!answered && lastAnswered && (!isPending || lastAnswered.scopeKey !== scopeKey)) {
+    setLastAnswered(null);
   }
-  const kept =
-    lastAnswered?.selection === selectedEnvironmentIds && lastAnswered.hidden === hiddenProviders
+  const shown = isPending
+    ? lastAnswered?.scopeKey === scopeKey
       ? lastAnswered
-      : null;
-  const shown =
-    answeredCount > 0
-      ? { window: input, merged }
-      : (kept ?? (isPending ? null : { window: input, merged }));
+      : null
+    : { window: input, merged };
 
   return {
     merged,
@@ -257,7 +374,7 @@ export function useUsage(
     selectedEnvironments,
     isPending,
     shown,
-    isPartial: answeredCount > 0 && stillReporting > 0,
+    isPartial: answered && stillReporting,
     refresh,
   };
 }

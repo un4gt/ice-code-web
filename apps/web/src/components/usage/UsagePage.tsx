@@ -5,7 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
   USAGE_CONTRACT_VERSION,
-  type EnvironmentId,
+  EnvironmentId,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
@@ -40,6 +40,11 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useEnvironmentSwitcher,
+  useSidebarSharedEnvironments,
+} from "../sidebar/EnvironmentSwitcher";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
@@ -205,8 +210,24 @@ export function UsagePage() {
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
+  const navigation = useEnvironmentSwitcher();
+  const directory = useSidebarSharedEnvironments();
+  const shared = directory?.session ?? null;
+  const refreshDirectory = directory?.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A sharing grant or destination can change while Usage is closed.
+  useEffect(() => {
+    void refreshDirectory?.();
+  }, [refreshDirectory]);
+  const primary = usePrimaryEnvironmentId();
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
-    useState<ReadonlySet<EnvironmentId> | null>(null);
+    useState<ReadonlySet<EnvironmentId> | null>(() => {
+      const scope = navigation
+        ? navigation.scope
+        : shared
+          ? EnvironmentId.make(shared.activeEnvironmentId)
+          : primary;
+      return scope === null ? null : new Set([scope]);
+    });
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
@@ -217,11 +238,10 @@ export function UsagePage() {
     shown,
     isPartial,
     refresh,
-  } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
+  } = useUsage(window, selectedEnvironmentIds, hiddenProviders, shared);
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
-  const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const presentationsWithProviders = useAtomValue(
@@ -301,15 +321,6 @@ export function UsagePage() {
   const refreshWindow = () => {
     if (refreshingRef.current) return;
 
-    if (showingLimits) {
-      refreshingRef.current = true;
-      setIsRefreshing(true);
-      void refreshLimits().finally(() => {
-        refreshingRef.current = false;
-        setIsRefreshing(false);
-      });
-      return;
-    }
     const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
@@ -321,7 +332,11 @@ export function UsagePage() {
     }
     refreshingRef.current = true;
     setIsRefreshing(true);
-    void refresh(nextWindow).finally(() => {
+    void Promise.all([
+      refreshDirectory?.(),
+      refresh(nextWindow),
+      showingLimits && refreshLimits(),
+    ]).finally(() => {
       refreshingRef.current = false;
       setIsRefreshing(false);
     });
@@ -339,6 +354,10 @@ export function UsagePage() {
   const autoRefreshLimits = useEffectEvent(() => {
     void refreshLimits(true);
   });
+  const canRefresh =
+    canReadDiagnostics ||
+    (showingLimits && connectedLimitsEnvironments.length > 0) ||
+    selectedEnvironments.some((entry) => entry.sharedOnly && !entry.isConnected);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when the connected environment set changes
   useEffect(() => {
     if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
@@ -384,8 +403,7 @@ export function UsagePage() {
             selectedEnvironments={selectedEnvironments}
             selectedEnvironmentIds={selectedEnvironmentIds}
             onSelectionChange={setSelectedEnvironmentIds}
-            showUsageStatus={!showingLimits}
-            refreshing={refreshingUsage}
+            refreshing={isRefreshing}
             isPartial={isPartial}
             duplicateSources={merged.duplicateSources}
             contractMismatches={merged.contractMismatches}
@@ -444,7 +462,7 @@ export function UsagePage() {
           onClick={refreshWindow}
           aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
           aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
+          disabled={isRefreshing || !canRefresh}
           size="icon-sm"
           variant="ghost"
         >
@@ -501,7 +519,7 @@ export function UsagePage() {
           onClick={refreshWindow}
           aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
           aria-busy={isRefreshing}
-          disabled={isRefreshing || (!showingLimits && !canReadDiagnostics)}
+          disabled={isRefreshing || !canRefresh}
           size="icon-sm"
           variant="ghost"
         >
@@ -521,6 +539,13 @@ export function UsagePage() {
 
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
+            <UsageEnvironmentBreakdown
+              environments={selectedEnvironments}
+              merged={merged}
+              windowLabel={windowLabel}
+              refreshing={isRefreshing || showingKept}
+              showingLimits={showingLimits}
+            />
             {selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {environments.length === 0
@@ -532,27 +557,16 @@ export function UsagePage() {
                     : gt("Select an environment to see usage.")}
               </p>
             ) : showingLimits ? (
-              <UsageLimitsSection
-                selectedEnvironmentIds={selectedEnvironmentIds}
-                hiddenProviders={hiddenProviders}
-                now={limitsNow}
-              />
+              selectedEnvironments.some((environment) => !environment.sharedOnly) && (
+                <UsageLimitsSection
+                  selectedEnvironmentIds={selectedEnvironmentIds}
+                  hiddenProviders={hiddenProviders}
+                  now={limitsNow}
+                />
+              )
             ) : shown === null ? (
               <UsageSkeleton />
-            ) : !canReadDiagnostics ? (
-              <div className="space-y-2 py-12 text-center text-sm text-muted-foreground">
-                {selectedEnvironments.map((environment) => (
-                  <p key={environment.environmentId}>
-                    {selectedEnvironments.length > 1
-                      ? gt("{environment}: {error}", {
-                          environment: environment.label,
-                          error: environment.error,
-                        })
-                      : environment.error}
-                  </p>
-                ))}
-              </div>
-            ) : (
+            ) : merged.environmentTotals.size > 0 ? (
               <UsageOverview
                 merged={merged}
                 shownWindow={shownWindow}
@@ -563,11 +577,11 @@ export function UsagePage() {
                 metric={metric === "tokens" ? "tokens" : "cost"}
                 selectedEnvironments={selectedEnvironments}
                 hiddenProviders={hiddenProviders}
-                refreshingUsage={refreshingUsage}
+                refreshingUsage={isRefreshing}
                 showChatGptSharing={showChatGptSharing}
                 onSelectModel={selectUsageModel}
               />
-            )}
+            ) : null}
           </WorkspacePageContainer>
         </ScrollArea>
       </div>
@@ -1129,6 +1143,138 @@ function Metric({
   );
 }
 
+function UsageEnvironmentBreakdown({
+  environments,
+  merged,
+  windowLabel,
+  refreshing,
+  showingLimits,
+}: {
+  readonly environments: readonly EnvironmentUsageStatus[];
+  readonly merged: MergedUsage;
+  readonly windowLabel: string;
+  readonly refreshing: boolean;
+  readonly showingLimits: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useLocale();
+  const heading = gt("Usage by environment");
+  const pendingLabel = (environment: EnvironmentUsageStatus) => {
+    if (!environment.isConnected) return gt("Connecting…");
+    return environment.canReadDiagnostics ? gt("Scanning…") : gt("Checking permissions…");
+  };
+  const issue = (environment: EnvironmentUsageStatus) => {
+    const mismatch = merged.contractMismatches.find(
+      (item) => item.environmentId === environment.environmentId,
+    );
+    return mismatch
+      ? formatUsageContractMismatch(environment.label, mismatch, m)
+      : environment.error;
+  };
+  if (environments.length < 2) {
+    const environment = environments[0];
+    if (!environment) return null;
+    const error = issue(environment);
+    if (error)
+      return (
+        <p role="status" className="mb-4 text-sm text-warning-foreground">
+          {environment.error
+            ? gt("{environment}: {error}", { environment: environment.label, error })
+            : error}
+        </p>
+      );
+    if (!showingLimits) return null;
+  }
+  const cost = (usd: number, unpriced: boolean) =>
+    unpriced ? gt("Unpriced") : formatUsd(usd, locale);
+  return (
+    <section className="mb-6 space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h2 className="text-sm font-medium">{heading}</h2>
+        <span className="text-xs text-muted-foreground">{windowLabel}</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table
+          aria-label={heading}
+          className="w-full text-end text-xs tabular-nums [&_th]:font-medium [&_td]:ps-3 [&_tr>*]:py-1.5"
+        >
+          <thead className="text-muted-foreground">
+            <tr>
+              <th scope="col" className="text-start">
+                {gt("Environment")}
+              </th>
+              <th scope="col" className="ps-3 text-end">
+                {gt("Sessions")}
+              </th>
+              <th scope="col" className="ps-3 text-end">
+                {gt("Tokens")}
+              </th>
+              <th scope="col" className="ps-3 text-end">
+                {gt("API estimate")}
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/50 border-y">
+            {environments.map((environment) => {
+              const totals = merged.environmentTotals.get(environment.environmentId);
+              const error = issue(environment);
+              return (
+                <tr key={environment.environmentId}>
+                  <th scope="row" className="text-start wrap-anywhere">
+                    {environment.label}
+                    {totals?.hasDuplicateSources && (
+                      <span className="ms-2 inline-block font-normal text-muted-foreground">
+                        {gt("Shared sources counted once")}
+                      </span>
+                    )}
+                    {totals && (refreshing || environment.isPending) && (
+                      <span className="ms-2 inline-block font-normal text-muted-foreground">
+                        {gt("Refreshing…")}
+                      </span>
+                    )}
+                  </th>
+                  {totals ? (
+                    <>
+                      <td>{formatCount(totals.sessions, locale)}</td>
+                      <td>{formatTokens(totals.totalTokens)}</td>
+                      <td>
+                        {cost(
+                          totals.costUsd,
+                          totals.records > 0 && totals.unpricedRecords >= totals.records,
+                        )}
+                      </td>
+                    </>
+                  ) : (
+                    <td
+                      colSpan={3}
+                      className={error ? "text-warning-foreground" : "text-muted-foreground"}
+                    >
+                      {error ?? pendingLabel(environment)}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+          {environments.length > 1 && merged.environmentTotals.size > 0 && (
+            <tfoot className="font-medium">
+              <tr>
+                <th scope="row" className="text-start">
+                  <T>Totals</T>
+                </th>
+                <td>{formatCount(merged.sessions, locale)}</td>
+                <td>{formatTokens(merged.totalTokens)}</td>
+                <td>{cost(merged.costUsd, merged.costQuality.unpricedShare === 1)}</td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function UsageCoverageNotice({
   environments,
   duplicateSources,
@@ -1140,7 +1286,6 @@ function UsageCoverageNotice({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const failed = environments.filter((environment) => environment.error !== null);
   const mismatchByEnvironment = new Map(
     contractMismatches.map((mismatch) => [mismatch.environmentId, mismatch]),
   );
@@ -1148,20 +1293,12 @@ function UsageCoverageNotice({
     const mismatch = mismatchByEnvironment.get(environment.environmentId);
     return mismatch === undefined ? [] : [{ environment, mismatch }];
   });
-  if (failed.length === 0 && incompatible.length === 0 && duplicateSources.length === 0) {
+  if (incompatible.length === 0 && duplicateSources.length === 0) {
     return null;
   }
 
   return (
     <div className="flex flex-col gap-1 border-t border-border px-2 py-2 text-xs text-muted-foreground">
-      {failed.map((environment) => (
-        <span key={environment.label}>
-          {gt("{environment}: {error}", {
-            environment: environment.label,
-            error: environment.error,
-          })}
-        </span>
-      ))}
       {incompatible.map(({ environment, mismatch }) => (
         <span key={environment.environmentId}>
           {formatUsageContractMismatch(environment.label, mismatch, m)}
@@ -1183,7 +1320,6 @@ function UsageEnvironmentFilter({
   selectedEnvironments,
   selectedEnvironmentIds,
   onSelectionChange,
-  showUsageStatus,
   refreshing,
   isPartial,
   duplicateSources,
@@ -1194,7 +1330,6 @@ function UsageEnvironmentFilter({
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
   readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
   readonly onSelectionChange: (ids: ReadonlySet<EnvironmentId> | null) => void;
-  readonly showUsageStatus: boolean;
   readonly refreshing: boolean;
   readonly isPartial: boolean;
   readonly duplicateSources: readonly string[];
@@ -1204,23 +1339,44 @@ function UsageEnvironmentFilter({
   const gt = useGT();
   const m = useMessages();
   const allSelected = selectedEnvironmentIds === null;
-  const label = allSelected
-    ? gt("All environments")
-    : selectedEnvironments.length === 1
+  const label =
+    selectedEnvironments.length === 1
       ? selectedEnvironments[0]!.label
-      : gt("{count, plural, one {{count} environments} other {{count} environments}}", {
-          count: selectedEnvironments.length,
-        });
+      : allSelected
+        ? gt("All environments")
+        : gt("{count, plural, one {{count} environments} other {{count} environments}}", {
+            count: selectedEnvironments.length,
+          });
   const hasIssue =
     selectedEnvironments.some((environment) => environment.error !== null) ||
     contractMismatches.length > 0;
+
+  const statusLabel = (environment: EnvironmentUsageStatus, checked: boolean) => {
+    if (environment.error) return environment.error;
+    if (!environment.isConnected) return gt("Connecting…");
+    if (!environment.canReadDiagnostics && environment.isPending)
+      return gt("Checking permissions…");
+    if (!checked) return null;
+    if (
+      environment.summary &&
+      !isCompatibleUsageContractVersion(environment.summary.contractVersion, USAGE_CONTRACT_VERSION)
+    ) {
+      return gt("Update required");
+    }
+    const progress = usageEnvironmentProgress(environment, refreshing);
+    if (progress.phase === "loading") return gt("Scanning…");
+    if (progress.phase === "stale") return gt("Refreshing…");
+    if (progress.phase === "partway")
+      return updatingProvidersLabel(progress.providers, providerLabel, m);
+    return gt("Ready", { $context: "environment usage status" });
+  };
 
   return (
     <Menu>
       <MenuTrigger render={<InlineButton />} className="group/usage-environment min-w-0 max-w-full">
         <WorkspaceBreadcrumbText>{label}</WorkspaceBreadcrumbText>
         <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
-          {showUsageStatus && hasIssue ? (
+          {hasIssue ? (
             <CircleAlertIcon
               className="size-3.5 text-warning-foreground"
               aria-label={gt("Some environments could not report usage")}
@@ -1246,25 +1402,7 @@ function UsageEnvironmentFilter({
           const checked =
             selectedEnvironmentIds === null ||
             selectedEnvironmentIds.has(environment.environmentId);
-          const progress = usageEnvironmentProgress(environment, refreshing);
-          const status =
-            environment.error !== null
-              ? gt("Unavailable")
-              : environment.summary !== null &&
-                  !isCompatibleUsageContractVersion(
-                    environment.summary.contractVersion,
-                    USAGE_CONTRACT_VERSION,
-                  )
-                ? gt("Update required")
-                : !environment.isConnected
-                  ? gt("Connecting…")
-                  : progress.phase === "loading"
-                    ? gt("Scanning…")
-                    : progress.phase === "stale"
-                      ? gt("Refreshing…")
-                      : progress.phase === "partway"
-                        ? updatingProvidersLabel(progress.providers, providerLabel, m)
-                        : gt("Ready", { $context: "environment usage status" });
+          const status = statusLabel(environment, checked);
           return (
             <MenuCheckboxItem
               key={environment.environmentId}
@@ -1279,10 +1417,10 @@ function UsageEnvironmentFilter({
             >
               <span className="flex min-w-0 items-center gap-3">
                 <span className="min-w-0 flex-1 truncate">{environment.label}</span>
-                {showUsageStatus ? (
+                {status ? (
                   <span
                     className={cn(
-                      "shrink-0 text-xs text-muted-foreground",
+                      "max-w-52 text-end text-xs whitespace-normal text-muted-foreground",
                       environment.error !== null && "text-destructive",
                     )}
                   >
@@ -1298,18 +1436,16 @@ function UsageEnvironmentFilter({
             <T>No environments connected.</T>
           </p>
         ) : null}
-        {showUsageStatus && isPartial ? (
+        {isPartial ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
             <T>Totals are partial while selected environments scan.</T>
           </p>
         ) : null}
-        {showUsageStatus ? (
-          <UsageCoverageNotice
-            environments={selectedEnvironments}
-            duplicateSources={duplicateSources}
-            contractMismatches={contractMismatches}
-          />
-        ) : null}
+        <UsageCoverageNotice
+          environments={selectedEnvironments}
+          duplicateSources={duplicateSources}
+          contractMismatches={contractMismatches}
+        />
         <MenuSeparator />
         <MenuItem onClick={onOpenModelPrices}>
           <SlidersHorizontalIcon aria-hidden />

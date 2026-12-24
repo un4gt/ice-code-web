@@ -86,6 +86,15 @@ export interface UsageContractMismatch {
   readonly contractVersion: number;
 }
 
+export interface EnvironmentTotals {
+  readonly totalTokens: number;
+  readonly costUsd: number;
+  readonly sessions: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly hasDuplicateSources: boolean;
+}
+
 export interface MergedUsage {
   readonly costUsd: number;
   readonly uncachedInputTokens: number;
@@ -105,6 +114,7 @@ export interface MergedUsage {
   readonly speedCost: SpeedCost;
   readonly duplicateSources: readonly string[];
   readonly contributingEnvironments: readonly EnvironmentId[];
+  readonly environmentTotals: ReadonlyMap<EnvironmentId, EnvironmentTotals>;
   readonly contractMismatches: readonly UsageContractMismatch[];
 }
 
@@ -254,10 +264,12 @@ function ownedContribution(
 ): {
   readonly buckets: readonly UsageBucket[];
   readonly sessionsByProvider: ReadonlyMap<UsageProviderKind, number>;
+  readonly hasDuplicateSources: boolean;
 } {
   const ownedProviders = new Set<UsageProviderKind>();
   const ownedSources = new Set<string>();
   const sessionsByProvider = new Map<UsageProviderKind, number>();
+  let hasDuplicateSources = false;
   for (const source of environment.summary.sources) {
     if (source.status === "missing") continue;
     const key = sourceKey(source.fingerprint);
@@ -273,6 +285,8 @@ function ownedContribution(
         (sessionsByProvider.get(provider) ?? 0) +
           (sessionsByFingerprint.get(key) ?? source.distinctSessions),
       );
+    } else {
+      hasDuplicateSources = true;
     }
   }
   return {
@@ -284,6 +298,7 @@ function ownedContribution(
           : ownedSources.has(`${bucket.provider}\u0000${bucket.sourcePath}`)),
     ),
     sessionsByProvider,
+    hasDuplicateSources,
   };
 }
 
@@ -325,6 +340,7 @@ const EMPTY_MERGED: MergedUsage = {
   speedCost: { standard: 0, fast: 0, ultrafast: 0, premium: 0 },
   duplicateSources: [],
   contributingEnvironments: [],
+  environmentTotals: new Map(),
   contractMismatches: [],
 };
 
@@ -410,9 +426,10 @@ export function mergeUsage(
     }
   >();
   const contributingEnvironments: EnvironmentId[] = [];
+  const environmentTotals = new Map<EnvironmentId, EnvironmentTotals>();
 
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+    const { buckets, sessionsByProvider, hasDuplicateSources } = ownedContribution(
       environment,
       ownerScanByFingerprint,
       supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
@@ -420,8 +437,18 @@ export function mergeUsage(
       sourceKey,
     );
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
+    const totals = {
+      totalTokens: 0,
+      costUsd: 0,
+      sessions: 0,
+      records: 0,
+      unpricedRecords: 0,
+      hasDuplicateSources,
+    };
+    environmentTotals.set(environment.environmentId, totals);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
+      totals.sessions += providerSessions;
       sessions += providerSessions;
       if (providerSessions === 0) continue;
       const provider = providerAccumulator.get(providerKind) ?? {
@@ -436,6 +463,10 @@ export function mergeUsage(
 
     for (const bucket of buckets) {
       const tokens = bucketTokens(bucket);
+      totals.totalTokens += tokens;
+      totals.costUsd += bucket.costUsd;
+      totals.records += bucket.records;
+      totals.unpricedRecords += bucket.unpricedRecords;
 
       costUsd += bucket.costUsd;
       cacheSavingsUsd += bucket.cacheSavingsUsd;
@@ -617,6 +648,7 @@ export function mergeUsage(
     },
     duplicateSources: duplicates,
     contributingEnvironments,
+    environmentTotals,
     contractMismatches,
   };
 }

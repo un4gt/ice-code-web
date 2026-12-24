@@ -11970,5 +11970,9 @@
   "d03d39fcf03cf9fc": "Solo se puede guardar texto UTF-8 válido de hasta 1 MiB sin caracteres NUL.",
   "0846f5d726d51c2e": "No se pudo guardar el archivo. Se conservan tus cambios.",
   "1e003c4337a95491": "¿Descartar los cambios sin guardar y volver a cargar el archivo?",
-  "3f9b3245e59b9801": "El archivo cambió en el disco. Copia tus cambios antes de volver a cargarlo."
+  "3f9b3245e59b9801": "El archivo cambió en el disco. Copia tus cambios antes de volver a cargarlo.",
+  "26511228a7544499": "Requiere diagnostics:read",
+  "a87e668168c9a331": "Uso por entorno",
+  "17f44cd586f9d381": "Sesiones",
+  "b6c8775cfe2530ef": "Las fuentes compartidas se cuentan una sola vez"
 }

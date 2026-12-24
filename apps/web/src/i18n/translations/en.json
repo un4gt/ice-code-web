@@ -11984,5 +11984,9 @@
   "d03d39fcf03cf9fc": "Save requires valid UTF-8 text up to 1 MiB without NUL characters.",
   "0846f5d726d51c2e": "Could not save file. Your edits are kept.",
   "1e003c4337a95491": "Discard your unsaved edits and reload the file?",
-  "3f9b3245e59b9801": "File changed on disk. Copy your edits before reloading."
+  "3f9b3245e59b9801": "File changed on disk. Copy your edits before reloading.",
+  "26511228a7544499": "Requires diagnostics:read",
+  "a87e668168c9a331": "Usage by environment",
+  "17f44cd586f9d381": "Sessions",
+  "b6c8775cfe2530ef": "Shared sources counted once"
 }

@@ -11975,5 +11975,9 @@
   "d03d39fcf03cf9fc": "Seul du texte UTF-8 valide de 1 Mio maximum sans caractère NUL peut être enregistré.",
   "0846f5d726d51c2e": "Impossible d’enregistrer le fichier. Vos modifications sont conservées.",
   "1e003c4337a95491": "Abandonner les modifications non enregistrées et recharger le fichier ?",
-  "3f9b3245e59b9801": "Le fichier a été modifié sur le disque. Copiez vos modifications avant de le recharger."
+  "3f9b3245e59b9801": "Le fichier a été modifié sur le disque. Copiez vos modifications avant de le recharger.",
+  "26511228a7544499": "Nécessite diagnostics:read",
+  "a87e668168c9a331": "Utilisation par environnement",
+  "17f44cd586f9d381": "Sessions",
+  "b6c8775cfe2530ef": "Les sources partagées ne sont comptées qu’une fois"
 }

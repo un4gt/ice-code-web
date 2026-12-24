@@ -11975,5 +11975,9 @@
   "d03d39fcf03cf9fc": "Só é possível salvar texto UTF-8 válido de até 1 MiB sem caracteres NUL.",
   "0846f5d726d51c2e": "Não foi possível salvar o arquivo. Suas alterações foram mantidas.",
   "1e003c4337a95491": "Descartar as alterações não salvas e recarregar o arquivo?",
-  "3f9b3245e59b9801": "O arquivo foi alterado no disco. Copie suas alterações antes de recarregar."
+  "3f9b3245e59b9801": "O arquivo foi alterado no disco. Copie suas alterações antes de recarregar.",
+  "26511228a7544499": "Requer diagnostics:read",
+  "a87e668168c9a331": "Uso por ambiente",
+  "17f44cd586f9d381": "Sessões",
+  "b6c8775cfe2530ef": "Fontes compartilhadas contadas apenas uma vez"
 }

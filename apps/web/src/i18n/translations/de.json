@@ -11976,5 +11976,9 @@
   "d03d39fcf03cf9fc": "Zum Speichern ist gültiger UTF-8-Text mit maximal 1 MiB ohne NUL-Zeichen erforderlich.",
   "0846f5d726d51c2e": "Die Datei konnte nicht gespeichert werden. Deine Änderungen bleiben erhalten.",
   "1e003c4337a95491": "Ungespeicherte Änderungen verwerfen und die Datei neu laden?",
-  "3f9b3245e59b9801": "Die Datei wurde auf dem Datenträger geändert. Kopiere deine Änderungen vor dem Neuladen."
+  "3f9b3245e59b9801": "Die Datei wurde auf dem Datenträger geändert. Kopiere deine Änderungen vor dem Neuladen.",
+  "26511228a7544499": "Erfordert diagnostics:read",
+  "a87e668168c9a331": "Nutzung nach Umgebung",
+  "17f44cd586f9d381": "Sitzungen",
+  "b6c8775cfe2530ef": "Gemeinsame Quellen nur einmal gezählt"
 }

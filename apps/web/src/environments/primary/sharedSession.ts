@@ -1,4 +1,9 @@
-import { SharedSessionEnvironments } from "@t3tools/contracts";
+import {
+  SharedSessionEnvironments,
+  UsageSummary,
+  type EnvironmentId,
+  type UsageSummaryInput,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
 
@@ -6,6 +11,35 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { resolvePrimaryEnvironmentHttpUrl } from "./target";
 
 const decodeEnvironments = Schema.decodeUnknownSync(SharedSessionEnvironments);
+const decodeUsage = Schema.decodeUnknownSync(UsageSummary);
+
+export async function readSharedUsage(
+  environmentId: EnvironmentId,
+  input: UsageSummaryInput,
+  signal: AbortSignal,
+) {
+  const url = new URL(
+    resolvePrimaryEnvironmentHttpUrl(
+      `/api/auth/environments/${encodeURIComponent(environmentId)}/usage`,
+    ),
+  );
+  if (url.origin !== window.location.origin || window.desktopBridge !== undefined) {
+    throw new Error("Shared usage requires a same-origin browser session");
+  }
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...input, awaitRefresh: true }),
+  });
+  return {
+    status: response.status,
+    summary: response.ok ? decodeUsage(await response.json()) : null,
+  };
+}
 
 export function useSharedEnvironmentDirectory(enabled: boolean) {
   const [session, setSession] = useState<SharedSessionEnvironments | null>(null);

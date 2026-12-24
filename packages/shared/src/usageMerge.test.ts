@@ -156,6 +156,10 @@ describe("mergeUsage", () => {
     expect(merged.sessions).toBe(1);
     expect(merged.duplicateSources).toHaveLength(1);
     expect(merged.contributingEnvironments).toEqual(["env-a"]);
+    expect(Object.fromEntries(merged.environmentTotals)).toMatchObject({
+      "env-a": { costUsd: 10, totalTokens: 1160, sessions: 1, hasDuplicateSources: false },
+      "env-b": { costUsd: 0, totalTokens: 0, sessions: 0, hasDuplicateSources: true },
+    });
   });
 
   it("drops only the duplicated provider, keeping the environment's other one", () => {
@@ -214,6 +218,10 @@ describe("mergeUsage", () => {
     );
     expect(merged.costUsd).toBe(15);
     expect(merged.sessions).toBe(3);
+    expect(Object.fromEntries(merged.environmentTotals)).toMatchObject({
+      "env-a": { costUsd: 12, totalTokens: 2320, sessions: 2 },
+      "env-b": { costUsd: 3, totalTokens: 1160, sessions: 1, hasDuplicateSources: true },
+    });
   });
 
   it("uses the newest scan when environments share the same transcript directory", () => {
@@ -290,6 +298,10 @@ describe("mergeUsage", () => {
       expect(merged.costUsd).toBe(13);
       expect(merged.records).toBe(6);
       expect(merged.sessions).toBe(2);
+      expect(Object.fromEntries(merged.environmentTotals)).toMatchObject({
+        old: { costUsd: 10, totalTokens: 1160, sessions: 2 },
+        new: { costUsd: 3, totalTokens: 1160, sessions: 0, hasDuplicateSources: true },
+      });
       expect(merged.daily.map(({ day, costUsd }) => [day, costUsd])).toEqual([
         ["2026-08-07", 10],
         ["2026-08-08", 3],

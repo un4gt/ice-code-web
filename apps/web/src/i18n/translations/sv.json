@@ -11982,5 +11982,9 @@
   "d03d39fcf03cf9fc": "Endast giltig UTF-8-text på högst 1 MiB utan NUL-tecken kan sparas.",
   "0846f5d726d51c2e": "Det gick inte att spara filen. Dina ändringar finns kvar.",
   "1e003c4337a95491": "Vill du kasta osparade ändringar och läsa in filen igen?",
-  "3f9b3245e59b9801": "Filen har ändrats på disken. Kopiera dina ändringar innan du läser in filen igen."
+  "3f9b3245e59b9801": "Filen har ändrats på disken. Kopiera dina ändringar innan du läser in filen igen.",
+  "26511228a7544499": "Kräver diagnostics:read",
+  "a87e668168c9a331": "Användning per miljö",
+  "17f44cd586f9d381": "Sessioner",
+  "b6c8775cfe2530ef": "Delade källor räknas bara en gång"
 }
