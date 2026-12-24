@@ -47,6 +47,16 @@ export const PROVIDER_PRESENTATION = {
     color: "#0866ff",
     driverKind: ProviderDriverKind.make("muse"),
   },
+  freehand: {
+    label: "FreeHand",
+    color: "#c38b23",
+    driverKind: ProviderDriverKind.make("freehand"),
+  },
+  acp: {
+    label: "ACP",
+    color: "#c05b91",
+    driverKind: ProviderDriverKind.make("acpRegistry"),
+  },
 } satisfies Record<UsageProviderKind, UsageProviderPresentation>;
 
 export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];

@@ -16,6 +16,8 @@ export const UsageProviderKind = Schema.Literals([
   "antigravity",
   "pi",
   "muse",
+  "freehand",
+  "acp",
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
 

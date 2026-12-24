@@ -82,6 +82,30 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
+  it("keeps FreeHand and instance-qualified ACP models in v6 summaries", () => {
+    const decoded = decodeSummary(
+      summary(
+        [
+          bucket({ provider: "freehand", model: "model" }),
+          bucket({ provider: "acp", model: "alpha/model" }),
+          bucket({ provider: "acp", model: "beta/model" }),
+        ],
+        [
+          { provider: "freehand", hostId: "host", homePath: "/.freehand" },
+          { provider: "acp", hostId: "host", homePath: "/.ice", distinctSessions: 2 },
+        ],
+        6,
+      ),
+    );
+    const merged = mergeUsage([environment("env", decoded)], USAGE_CONTRACT_VERSION);
+    expect(merged.models.map((entry) => entry.model).sort()).toEqual([
+      "alpha/model",
+      "beta/model",
+      "model",
+    ]);
+    expect(merged.sessions).toBe(3);
+  });
+
   it("counts a Cursor account once across servers while retaining each server's other providers", () => {
     const account = {
       provider: "cursor" as const,
