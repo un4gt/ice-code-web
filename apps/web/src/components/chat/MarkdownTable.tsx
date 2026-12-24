@@ -4,6 +4,7 @@ import { useRef, type ComponentProps } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
+  serializeTableElementForChat,
   serializeTableElementToCsv,
   serializeTableElementToHtml,
   serializeTableElementToMarkdown,
@@ -14,7 +15,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { reportMarkdownActionFailure, type TableCopyFormat } from "./markdownActionFailure";
 
-const TABLE_COPY_SERIALIZERS: Record<TableCopyFormat, (table: Element) => string> = {
+const TABLE_COPY_SERIALIZERS = {
   markdown: serializeTableElementToMarkdown,
   csv: serializeTableElementToCsv,
   html: serializeTableElementToHtml,
@@ -23,16 +24,34 @@ const TABLE_COPY_SERIALIZERS: Record<TableCopyFormat, (table: Element) => string
 export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   const gt = useGT();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const { copyToClipboard, isCopied: copied } = useCopyToClipboard<TableCopyFormat>({
+  const {
+    copyToClipboard,
+    copyPngToClipboard,
+    isCopied: copied,
+  } = useCopyToClipboard<TableCopyFormat>({
     timeout: 1200,
     onError: (cause, format) =>
       reportMarkdownActionFailure({ operation: "copy-table", format }, cause),
   });
   const copyLabel = copied ? gt("Copied") : gt("Copy table");
+  const canCopyPng =
+    typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
 
   const handleCopy = (format: TableCopyFormat) => {
     const table = containerRef.current?.querySelector("table");
     if (!table) return;
+    if (format === "png") {
+      copyPngToClipboard(
+        () => import("./tablePng").then(({ renderTablePng }) => renderTablePng(table)),
+        format,
+      );
+      return;
+    }
+    if (format === "chat") {
+      const { text, html } = serializeTableElementForChat(table);
+      copyToClipboard(text, format, { "text/html": html });
+      return;
+    }
     const text = TABLE_COPY_SERIALIZERS[format](table);
     // Plain-text targets get the markup; rich targets (mail, docs, wikis) paste a real table.
     copyToClipboard(
@@ -80,6 +99,14 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
             <MenuItem onClick={() => handleCopy("html")}>
               <T>Copy as HTML</T>
             </MenuItem>
+            <MenuItem onClick={() => handleCopy("chat")}>
+              <T>Copy for chat apps</T>
+            </MenuItem>
+            {canCopyPng && (
+              <MenuItem onClick={() => handleCopy("png")}>
+                <T>Copy as PNG</T>
+              </MenuItem>
+            )}
           </MenuPopup>
         </Menu>
       </div>
