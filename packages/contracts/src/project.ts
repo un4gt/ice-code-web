@@ -292,6 +292,32 @@ export const ProjectEntry = Schema.Struct({
 });
 export type ProjectEntry = typeof ProjectEntry.Type;
 
+export const WorkspaceFileScope = Schema.Struct({
+  projectId: ProjectId,
+  threadId: Schema.optionalKey(ThreadId),
+});
+export type WorkspaceFileScope = typeof WorkspaceFileScope.Type;
+
+export const WorkspaceFilePath = Schema.Struct({
+  ...WorkspaceFileScope.fields,
+  path: Schema.String,
+});
+export type WorkspaceFilePath = typeof WorkspaceFilePath.Type;
+
+export const WorkspaceFilePreview = Schema.Struct({
+  text: Schema.NullOr(Schema.String),
+  byteLen: NonNegativeInt,
+  truncated: Schema.Boolean,
+  revision: Schema.optionalKey(Schema.String),
+});
+export type WorkspaceFilePreview = typeof WorkspaceFilePreview.Type;
+
+export const WorkspaceSaveFileInput = Schema.Struct({
+  ...WorkspaceFilePath.fields,
+  expectedRevision: Schema.NonEmptyString,
+  text: Schema.String,
+});
+
 export const ProjectSearchEntriesResult = Schema.Struct({
   entries: Schema.Array(ProjectEntry),
   truncated: Schema.Boolean,

@@ -42,6 +42,20 @@ export const FILE_LINK_REVEAL_UNSAFE_CSS = `
     ) !important;
   }
 
+  [${FILE_LINK_REVEAL_ATTRIBUTE}][data-file-link-column] {
+    position: relative;
+  }
+  [${FILE_LINK_REVEAL_ATTRIBUTE}][data-file-link-column]::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    left: var(--file-column-x);
+    top: var(--file-column-y);
+    height: 1.1em;
+    width: 2px;
+    background: currentColor;
+  }
+
   [${FILE_LINK_REVEAL_ATTRIBUTE}][data-column-number] {
     background-color: light-dark(
       color-mix(

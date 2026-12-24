@@ -11972,5 +11972,9 @@
   "0cce12474a233ac7": "Weitere Umgebungen",
   "045741aa62df51f8": "Alle",
   "e2e660429c930759": "Für Chat-Apps kopieren",
-  "7b8a7cd89a22d822": "Als PNG kopieren"
+  "7b8a7cd89a22d822": "Als PNG kopieren",
+  "d03d39fcf03cf9fc": "Zum Speichern ist gültiger UTF-8-Text mit maximal 1 MiB ohne NUL-Zeichen erforderlich.",
+  "0846f5d726d51c2e": "Die Datei konnte nicht gespeichert werden. Deine Änderungen bleiben erhalten.",
+  "1e003c4337a95491": "Ungespeicherte Änderungen verwerfen und die Datei neu laden?",
+  "3f9b3245e59b9801": "Die Datei wurde auf dem Datenträger geändert. Kopiere deine Änderungen vor dem Neuladen."
 }

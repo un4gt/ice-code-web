@@ -74,14 +74,39 @@ it("keeps the draft when stashing while a pasted image is still compressing", as
     importContextRecords: () => new Map(),
     expandMobileComposer: vi.fn(),
   } satisfies StashInput;
-  await using _screen = await render(<Harness input={input} />);
+  const fileSave = vi.fn();
+  await using screen = await render(
+    <>
+      <Harness input={input} />
+      <div data-workspace-file-editor onKeyDownCapture={fileSave}>
+        <div data-testid="file-host" />
+      </div>
+    </>,
+  );
 
   const mod = isMacPlatform(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
-  await act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", ...mod, bubbles: true, cancelable: true }),
-    );
+  const shadow = screen.getByTestId("file-host").element().attachShadow({ mode: "open" });
+  const editor = document.createElement("textarea");
+  shadow.append(editor);
+  editor.focus();
+  const save = new KeyboardEvent("keydown", {
+    key: "s",
+    ...mod,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
   });
+  await act(() => {
+    editor.dispatchEvent(save);
+  });
+  expect(fileSave).toHaveBeenCalledOnce();
+  expect(save.defaultPrevented).toBe(false);
+  editor.blur();
+  const stash = new KeyboardEvent("keydown", { key: "s", ...mod, bubbles: true, cancelable: true });
+  await act(() => {
+    window.dispatchEvent(stash);
+  });
+  expect(stash.defaultPrevented).toBe(true);
 
   expect(usePromptStashStore.getState().entries).toEqual([]);
   expect(promptRef.current).toBe("Describe this screenshot");

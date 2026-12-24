@@ -7,6 +7,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
 import {
+  editableText,
+  fileTextForSave,
+  isWritablePreview,
+  validFileText,
+} from "./workspaceFileText";
+import {
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -15,6 +21,33 @@ import {
 } from "./filePreviewMode";
 
 const decodeReadError = Schema.decodeSync(ProjectReadFileError);
+
+describe("workspace text edits", () => {
+  it("keeps the BOM, line endings and final newline when editing normalized text", () => {
+    const original = "\uFEFFone\r\ntwo\r\n";
+    expect(editableText(original)).toBe("one\ntwo\n");
+    expect(fileTextForSave(original, "one\ntwo!\nthree\n")).toBe("\uFEFFone\r\ntwo!\r\nthree\r\n");
+    expect(fileTextForSave("a\rb", "a\nc")).toBe("a\rc");
+    expect(fileTextForSave("a\nb\r\nc", "x\na\nb\nc")).toBe("x\na\nb\r\nc");
+    expect(fileTextForSave("a\nb\r\nc", "a\nB\nc")).toBe("a\nB\r\nc");
+    expect(fileTextForSave("a\r\n", "")).toBe("");
+  });
+
+  it("requires complete versioned UTF-8 and enforces the limit on bytes to be sent", () => {
+    const file = { text: "", truncated: false, byteLen: 0 };
+    expect(isWritablePreview(file)).toBe(false);
+    const writable = { ...file, revision: "current" };
+    expect(isWritablePreview(writable)).toBe(true);
+    expect(isWritablePreview({ ...writable, text: null })).toBe(false);
+    expect(isWritablePreview({ ...writable, truncated: true })).toBe(false);
+    expect(isWritablePreview({ ...writable, byteLen: 1_048_577 })).toBe(false);
+    const full = "é".repeat(524_288);
+    expect(validFileText(full)).toBe(true);
+    expect(validFileText("\uFEFF" + full)).toBe(false);
+    expect(validFileText("abc\0")).toBe(false);
+    expect(validFileText("\uD800")).toBe(false);
+  });
+});
 
 describe("file preview read errors", () => {
   // regression: #15628 read errors from servers without attempted paths keep their own message

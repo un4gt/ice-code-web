@@ -11971,5 +11971,9 @@
   "0cce12474a233ac7": "Autres environnements",
   "045741aa62df51f8": "Tous",
   "e2e660429c930759": "Copier pour les applications de chat",
-  "7b8a7cd89a22d822": "Copier en PNG"
+  "7b8a7cd89a22d822": "Copier en PNG",
+  "d03d39fcf03cf9fc": "Seul du texte UTF-8 valide de 1 Mio maximum sans caractère NUL peut être enregistré.",
+  "0846f5d726d51c2e": "Impossible d’enregistrer le fichier. Vos modifications sont conservées.",
+  "1e003c4337a95491": "Abandonner les modifications non enregistrées et recharger le fichier ?",
+  "3f9b3245e59b9801": "Le fichier a été modifié sur le disque. Copiez vos modifications avant de le recharger."
 }

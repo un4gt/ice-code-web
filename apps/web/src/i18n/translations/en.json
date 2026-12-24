@@ -11980,5 +11980,9 @@
   "0cce12474a233ac7": "More environments",
   "045741aa62df51f8": "All",
   "e2e660429c930759": "Copy for chat apps",
-  "7b8a7cd89a22d822": "Copy as PNG"
+  "7b8a7cd89a22d822": "Copy as PNG",
+  "d03d39fcf03cf9fc": "Save requires valid UTF-8 text up to 1 MiB without NUL characters.",
+  "0846f5d726d51c2e": "Could not save file. Your edits are kept.",
+  "1e003c4337a95491": "Discard your unsaved edits and reload the file?",
+  "3f9b3245e59b9801": "File changed on disk. Copy your edits before reloading."
 }

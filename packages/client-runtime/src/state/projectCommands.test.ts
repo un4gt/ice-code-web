@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   EnvironmentId,
   ProjectId,
@@ -9,6 +10,7 @@ import {
   ThreadId,
   type AuthSessionState,
   type ScopedProjectRef,
+  type WorkspaceFilePath,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { vi } from "vite-plus/test";
@@ -47,6 +49,7 @@ const PROJECT = {
 } as EnvironmentProject;
 
 const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
+  let workspaceText = "\uFEFFold\r\n";
   const metadataRequests: string[][] = [];
   const file = { byteLength: 5 };
   const readResponse = {
@@ -62,6 +65,28 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
     session: yield* SubscriptionRef.make(
       Option.some({
         client: {
+          [WS_METHODS.workspaceListDirectory]: () =>
+            Effect.succeed([{ path: "src\\foo.ts", kind: "file" }]),
+          [WS_METHODS.workspacePreviewFile]: () =>
+            Effect.succeed({
+              text: workspaceText,
+              byteLen: new TextEncoder().encode(workspaceText).byteLength,
+              truncated: false,
+              revision: "r1",
+            }),
+          [WS_METHODS.workspaceSaveFile]: (
+            input: WorkspaceFilePath & { expectedRevision: string; text: string },
+          ) =>
+            Effect.sync(() => {
+              expect(input).toMatchObject({
+                projectId: PROJECT_ID,
+                threadId: "thread",
+                path: "src/foo.ts",
+                expectedRevision: "r1",
+              });
+              workspaceText = input.text;
+              return { revision: "r2" };
+            }),
           [WS_METHODS.projectsEnsureScratch]: () => Effect.succeed({ projectId: PROJECT_ID }),
           [WS_METHODS.projectsReadFile]: () =>
             Effect.gen(function* () {
@@ -136,8 +161,8 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
         sessionMethods: [],
         sessionCookieName: "test",
       },
-      scopes: [AuthFilesystemWriteScope],
-      permissions: [AuthFilesystemWriteScope],
+      scopes: [AuthFilesystemReadScope, AuthFilesystemWriteScope],
+      permissions: [AuthFilesystemReadScope, AuthFilesystemWriteScope],
     }),
   );
   const openScratch = Effect.exit(
@@ -145,6 +170,40 @@ const makeHarness = Effect.fn("TestProjectCommands.makeHarness")(function* () {
   );
   return { registry, storedProject, openScratch, commands, metadataRequests, readResponse };
 });
+
+it.effect("lists, previews and saves a versioned file through the Ice workspace RPCs", () =>
+  Effect.gen(function* () {
+    const { commands, registry } = yield* makeHarness();
+    const environmentId = ENVIRONMENT_ID;
+    const workspace = { projectId: PROJECT_ID, threadId: ThreadId.make("thread") };
+    const folder = commands.listDirectory({
+      environmentId,
+      input: { ...workspace, cwd: "E:/repo", path: "src" },
+    });
+    const listing = yield* AtomRegistry.getResult(registry, folder, { suspendOnWaiting: true });
+    expect(listing.entries).toEqual([{ path: "src/foo.ts", kind: "file" }]);
+    const unix = commands.listDirectory({
+      environmentId,
+      input: { ...workspace, cwd: "/repo", path: "" },
+    });
+    const literal = yield* AtomRegistry.getResult(registry, unix, { suspendOnWaiting: true });
+    expect(literal.entries[0]!.path).toBe("src\\foo.ts");
+    const input = { ...workspace, path: listing.entries[0]!.path };
+    const query = commands.previewFile({ environmentId, input });
+    registry.mount(query);
+    const preview = yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+    expect(preview.text).toBe("\uFEFFold\r\n");
+    const saved = yield* commands.saveFile.run(registry, {
+      environmentId,
+      input: { ...input, expectedRevision: preview.revision!, text: "" },
+    });
+    expect(saved.revision).toBe("r2");
+    registry.refresh(query);
+    expect((yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true })).text).toBe(
+      "",
+    );
+  }),
+);
 
 describe("writeFile metadata", () => {
   it.effect("retires a saved overlay after an equal read succeeds, preserving newer drafts", () =>

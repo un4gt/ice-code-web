@@ -80,7 +80,7 @@ vi.mock(import("../state/server"), async (original) => {
 });
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
-  readThreadShell: (() => ({ pullRequests: state.pullRequests })) as never,
+  readThreadShell: (() => ({ projectId, pullRequests: state.pullRequests })) as never,
   useProjects: (() => [{ id: projectId, environmentId: threadRef.environmentId }]) as never,
 }));
 vi.mock(import("../remoteOpen"), async (original) => ({
@@ -244,9 +244,24 @@ it("removes host actions after revocation while keeping file preview and copying
   expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
   await vi.waitFor(() => expect(state.copy).toHaveBeenCalledWith("/work/docs/readme.md"));
   await act(async () => screen.anchor().click());
-  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined);
+  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined, undefined);
   expect(state.openEditor).not.toHaveBeenCalled();
 });
+
+it.each(["docs/readme.md:12:7", "readme.md#L12C7"])(
+  "opens %s at its one-based line and column",
+  async (link) => {
+    using _setup = setup();
+    state.search.mockResolvedValue(
+      AsyncResult.success({ entries: [{ kind: "file", path: "docs/readme.md" }] }),
+    );
+    await using screen = await renderMarkdown(`[Readme](${link})`);
+    await act(async () => screen.anchor().click());
+    await vi.waitFor(() =>
+      expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", 12, 7),
+    );
+  },
+);
 
 it.each(["[Docs](https://example.com/docs)", "[Readme](docs/readme.md)"])(
   "tells the native menu for %s whether the keyboard opened it",

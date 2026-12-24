@@ -464,7 +464,16 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
-import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  Project,
+  ProjectEntryKind,
+  ProjectMutation,
+  ProjectMutationError,
+  WorkspaceFilePath,
+  WorkspaceFilePreview,
+  WorkspaceFileScope,
+  WorkspaceSaveFileInput,
+} from "./project.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -481,6 +490,10 @@ export const WS_METHODS = {
   shellOpenInEditor: "shell.openInEditor",
 
   filesystemBrowse: "filesystem.browse",
+  workspaceListDirectory: "workspace.listDirectory",
+  workspacePreviewFile: "workspace.previewFile",
+  workspaceReferenceFiles: "workspace.referenceFiles",
+  workspaceSaveFile: "workspace.saveFile",
   workspaceListFolders: "workspace.listFolders",
   workspaceScanFolders: "workspace.scanFolders",
   workspaceTaskFolder: "workspace.taskFolder",
@@ -1670,6 +1683,30 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkspaceListDirectoryRpc = Rpc.make(WS_METHODS.workspaceListDirectory, {
+  payload: WorkspaceFilePath,
+  success: Schema.Array(Schema.Struct({ path: Schema.String, kind: ProjectEntryKind })),
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkspacePreviewFileRpc = Rpc.make(WS_METHODS.workspacePreviewFile, {
+  payload: WorkspaceFilePath,
+  success: WorkspaceFilePreview,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkspaceReferenceFilesRpc = Rpc.make(WS_METHODS.workspaceReferenceFiles, {
+  payload: Schema.Struct({ ...WorkspaceFileScope.fields, query: Schema.String }),
+  success: Schema.Array(Schema.String),
+  error: EnvironmentAuthorizationError,
+});
+
+const WsWorkspaceSaveFileRpc = Rpc.make(WS_METHODS.workspaceSaveFile, {
+  payload: WorkspaceSaveFileInput,
+  success: Schema.Struct({ revision: Schema.NonEmptyString }),
+  error: EnvironmentAuthorizationError,
+});
+
 const WsWorkspaceListFoldersRpc = Rpc.make(WS_METHODS.workspaceListFolders, {
   payload: WorkspaceListFoldersInput,
   success: WorkspaceListFoldersResult,
@@ -2524,6 +2561,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
+  WsWorkspaceListDirectoryRpc,
+  WsWorkspacePreviewFileRpc,
+  WsWorkspaceReferenceFilesRpc,
+  WsWorkspaceSaveFileRpc,
   WsWorkspaceListFoldersRpc,
   WsWorkspaceScanFoldersRpc,
   WsWorkspaceTaskFolderRpc,

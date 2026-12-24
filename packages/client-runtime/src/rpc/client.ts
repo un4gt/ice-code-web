@@ -82,7 +82,10 @@ export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
   "vcs.listRefs",
   "vcs.refreshBranch",
   "vcs.refreshStatus",
+  "workspace.listDirectory",
+  "workspace.previewFile",
   "workspace.referenceFiles",
+  "workspace.saveFile",
 ]);
 
 const ICE_SUPPORTED_DISPATCH_COMMANDS: ReadonlySet<string> = new Set([

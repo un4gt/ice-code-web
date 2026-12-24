@@ -5,6 +5,7 @@ import {
   ProjectId,
   type ProjectReadFileResult,
   type ScopedProjectRef,
+  type WorkspaceFilePath,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -25,13 +26,14 @@ import type { EnvironmentProject } from "./models.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { createFileMetadataAtoms } from "./fileMetadata.ts";
-import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isWindowsAbsolutePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 
 export type {
   CreateProjectInput,
@@ -130,6 +132,45 @@ export function createProjectEnvironmentAtoms<R, E>(
   };
   return {
     fileMetadata: fileMetadata.metadata,
+    listDirectory: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:workspace:list-directory",
+      execute: ({ cwd, ...input }: WorkspaceFilePath & { cwd: string }) =>
+        request(WS_METHODS.workspaceListDirectory, input).pipe(
+          Effect.map((entries) => ({
+            entries: isWindowsAbsolutePath(cwd)
+              ? entries.map(({ path, kind }) => ({ path: path.replaceAll("\\", "/"), kind }))
+              : entries,
+            truncated: false,
+          })),
+        ),
+    }),
+    referenceFiles: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:workspace:reference-files",
+      staleTimeMs: 15_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.workspaceReferenceFiles>) =>
+        request(WS_METHODS.workspaceReferenceFiles, input).pipe(
+          Effect.map((paths) => ({
+            entries: paths.map((path) => ({ path, kind: "file" as const })),
+            // The reference search returns at most eight ranked matches.
+            truncated: paths.length === 8,
+          })),
+        ),
+    }),
+    previewFile: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:workspace:preview-file",
+      tag: WS_METHODS.workspacePreviewFile,
+      staleTimeMs: 0,
+    }),
+    saveFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:workspace:save-file",
+      tag: WS_METHODS.workspaceSaveFile,
+      scheduler: fileScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.projectId, input.threadId, input.path]),
+      },
+    }),
     fileMetadataThread: fileMetadata.retainThread,
     invalidateFileMetadata: createEnvironmentCommand(runtime, {
       label: "environment-data:filesystem:invalidate-metadata",

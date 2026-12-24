@@ -11966,5 +11966,9 @@
   "0cce12474a233ac7": "Más entornos",
   "045741aa62df51f8": "Todos",
   "e2e660429c930759": "Copiar para apps de chat",
-  "7b8a7cd89a22d822": "Copiar como PNG"
+  "7b8a7cd89a22d822": "Copiar como PNG",
+  "d03d39fcf03cf9fc": "Solo se puede guardar texto UTF-8 válido de hasta 1 MiB sin caracteres NUL.",
+  "0846f5d726d51c2e": "No se pudo guardar el archivo. Se conservan tus cambios.",
+  "1e003c4337a95491": "¿Descartar los cambios sin guardar y volver a cargar el archivo?",
+  "3f9b3245e59b9801": "El archivo cambió en el disco. Copia tus cambios antes de volver a cargarlo."
 }

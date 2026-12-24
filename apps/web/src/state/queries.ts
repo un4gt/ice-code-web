@@ -27,6 +27,7 @@ import type {
   ProjectContentMatch,
   ProjectEntry,
   ProjectEntryKind,
+  WorkspaceFileScope,
   ThreadId,
   TurnItemId,
   VcsListRefsResult,
@@ -287,6 +288,7 @@ export function usePaginatedBranches(target: VcsRefTarget, resolve: MessageResol
 }
 
 type ProjectPathSearchTarget = ComposerPathSearchTarget & {
+  readonly workspace?: WorkspaceFileScope | undefined;
   readonly kind?: ProjectEntryKind | undefined;
   readonly imageOnly?: boolean | undefined;
 };
@@ -298,6 +300,8 @@ function areProjectPathSearchTargetsEqual(
   return (
     left.environmentId === right.environmentId &&
     left.cwd === right.cwd &&
+    left.workspace?.projectId === right.workspace?.projectId &&
+    left.workspace?.threadId === right.workspace?.threadId &&
     left.query === right.query &&
     left.kind === right.kind &&
     left.imageOnly === right.imageOnly
@@ -314,6 +318,7 @@ export function useProjectPathSearch(
   const normalizedTarget = {
     environmentId: target.environmentId,
     cwd: target.cwd,
+    workspace: target.workspace,
     query: target.query == null ? null : target.query.trim(),
     kind: target.kind,
     imageOnly: target.imageOnly,
@@ -338,7 +343,14 @@ export function useProjectPathSearch(
         }
       : null;
   const result = useEnvironmentQuery(
-    canReadFiles && searchTarget !== null ? projectEnvironment.searchEntries(searchTarget) : null,
+    !canReadFiles || !searchTarget
+      ? null
+      : debouncedTarget.workspace
+        ? projectEnvironment.referenceFiles({
+            environmentId: searchTarget.environmentId,
+            input: { ...debouncedTarget.workspace, query: searchTarget.input.query },
+          })
+        : projectEnvironment.searchEntries(searchTarget),
     resolve,
   );
   const hasTarget = searchTarget !== null;

@@ -10,6 +10,8 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -69,6 +71,30 @@ const setup = Effect.gen(function* () {
 });
 
 describe("command permissions", () => {
+  it.effect("requires both file grants on the destination for a workspace save", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const save = createCommandPermissions(runtime, WS_METHODS.workspaceSaveFile);
+      for (const scopes of [[AuthFilesystemReadScope], [AuthFilesystemWriteScope]] as const) {
+        registry.set(
+          sessions(env),
+          AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+        );
+        expect(registry.get(save.permissionAtom(env))).toBe(false);
+        expect((yield* save.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
+          "EnvironmentAuthorizationError",
+        );
+      }
+      const scopes = [AuthFilesystemReadScope, AuthFilesystemWriteScope] as const;
+      registry.set(
+        sessions(env),
+        AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+      );
+      expect(registry.get(save.permissionAtom(env))).toBe(true);
+      yield* save.authorize(registry, env);
+    }),
+  );
+
   it.effect("requires the destination read grant to refresh providers", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

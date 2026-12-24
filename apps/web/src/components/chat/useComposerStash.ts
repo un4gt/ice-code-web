@@ -68,6 +68,7 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
+import { isWorkspaceFileSaveShortcut } from "../../lib/editableFocus";
 import { isInSideChatPane } from "../../lib/sideChatPane";
 import { useStableCallback } from "../../hooks/useStableCallback";
 
@@ -770,7 +771,8 @@ export function useComposerStash(input: {
   // Read at event time, so the scope registers once per mounted composer instead of
   // re-registering (and reshuffling capture-scope priority) whenever a guard flips.
   const handleStashShortcut = useStableCallback((event: KeyboardEvent) => {
-    // Always claim the shortcut so the browser save dialog never opens,
+    if (isWorkspaceFileSaveShortcut(event)) return false;
+    // Claim the shortcut so the browser save dialog never opens,
     // even when the composer is in a state that can't stash.
     event.preventDefault();
     event.stopPropagation();

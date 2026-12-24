@@ -6,6 +6,7 @@ import {
   type ProjectListEntriesResult,
   ProjectReadFileError,
   type ProjectReadFileResult,
+  type WorkspaceFileScope,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -61,7 +62,13 @@ function getProjectEntriesQueryAtom(
   environmentId: EnvironmentId,
   cwd: string,
   directoryPath?: string,
+  workspace?: WorkspaceFileScope,
 ) {
+  if (workspace)
+    return projectEnvironment.listDirectory({
+      environmentId,
+      input: { ...workspace, cwd, path: directoryPath ?? "" },
+    });
   return projectEnvironment.listEntries({
     environmentId,
     input: { cwd, ...(directoryPath !== undefined ? { directoryPath } : {}) },
@@ -192,11 +199,12 @@ export function useProjectEntriesQuery(
   directoryPath?: string,
   revision?: string | null,
   resolve: MessageResolver = m,
+  workspace?: WorkspaceFileScope,
 ): ProjectQueryState<ProjectListEntriesResult> {
   const fileAccess = useFilesystemReadAccess(environmentId, resolve);
   const { canReadFiles } = fileAccess;
   const atom = canReadFiles
-    ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath)
+    ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath, workspace)
     : EMPTY_PROJECT_ENTRIES_QUERY_ATOM;
   const result = useAtomValue(revisionedQuery(atom, canReadFiles ? revision : undefined));
   const refreshAtom = useAtomRefresh(atom);

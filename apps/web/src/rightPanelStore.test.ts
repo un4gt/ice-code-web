@@ -1022,7 +1022,7 @@ describe("rightPanelStore", () => {
 
   it("updates line reveal requests when reopening a file surface", () => {
     useRightPanelStore.getState().openFile(refA, "src/index.ts", 42);
-    useRightPanelStore.getState().openFile(refA, "src/index.ts", 87);
+    useRightPanelStore.getState().openFile(refA, "src/index.ts", 87, 5);
 
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
       isOpen: true,
@@ -1033,6 +1033,7 @@ describe("rightPanelStore", () => {
           kind: "file",
           relativePath: "src/index.ts",
           revealLine: 87,
+          revealColumn: 5,
           revealRequestId: 2,
         },
       ],

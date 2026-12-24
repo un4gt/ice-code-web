@@ -643,6 +643,9 @@ function useChatMarkdownState(
   const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
     reportFailure: false,
   });
+  const referenceFiles = useAtomQueryRunner(projectEnvironment.referenceFiles, {
+    reportFailure: false,
+  });
   const getFilesystemMetadata = useAtomQueryRunner(filesystemEnvironment.getMetadata, {
     reportFailure: false,
     refresh: true,
@@ -888,6 +891,17 @@ function useChatMarkdownState(
     const query = workspaceLinkLookupQuery(workspaceRelativePath, cwd);
     if (query === null) return null;
     const basenameLookup = needsWorkspaceBasenameLookup(workspaceRelativePath);
+    const threadProjectId = threadRef ? readThreadShell(threadRef)?.projectId : undefined;
+    if (threadRef && threadProjectId) {
+      if (!basenameLookup) return null;
+      const matches = await referenceFiles({
+        environmentId,
+        input: { projectId: threadProjectId, threadId: threadRef.threadId, query },
+      });
+      return matches._tag === "Success"
+        ? pickWorkspaceLinkMatch(workspaceRelativePath, cwd, matches.value.entries)
+        : null;
+    }
     // Search can be truncated or still scanning, so it cannot rule out the literal
     // path. A path with a folder opens as written whenever it exists.
     if (!basenameLookup) {
@@ -914,7 +928,6 @@ function useChatMarkdownState(
     const own = await searchRoot(cwd);
     const ownMatch = pickWorkspaceLinkMatch(workspaceRelativePath, cwd, own.entries);
     if (ownMatch !== null) return ownMatch;
-    const threadProjectId = threadRef ? readThreadShell(threadRef)?.projectId : undefined;
     const otherRoots = projects.flatMap((project) =>
       project.environmentId === environmentId &&
       project.id !== threadProjectId &&
@@ -950,7 +963,9 @@ function useChatMarkdownState(
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
     const openAt = (path: string) =>
-      useRightPanelStore.getState().openFile(threadRef, path, fileLinkMeta.line);
+      useRightPanelStore
+        .getState()
+        .openFile(threadRef, path, fileLinkMeta.line, fileLinkMeta.column);
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||

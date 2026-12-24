@@ -38,6 +38,46 @@ function rowOf(node: Node) {
   return element?.closest<HTMLElement>("[data-line]") ?? null;
 }
 
+function pointInSourceRow(row: HTMLElement, column: number): Point {
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.nodeValue?.length ?? 0;
+    if (column <= length) return { node, offset: column };
+    column -= length;
+  }
+  return { node: row, offset: row.childNodes.length };
+}
+
+/** Resolve a column across syntax tokens, including tabs and variable-width characters. */
+export function revealSourceColumn(
+  row: HTMLElement,
+  column: number | undefined,
+  viewport: HTMLElement,
+) {
+  row.removeAttribute("data-file-link-column");
+  const point = pointInSourceRow(row, Math.min((column ?? 1) - 1, row.textContent.length));
+  const range = document.createRange();
+  range.setStart(point.node, point.offset);
+  range.collapse(true);
+  const caret = range.getBoundingClientRect();
+  if (!caret.height) return;
+  const bounds = viewport.getBoundingClientRect();
+  if (column !== undefined && !row.isContentEditable) {
+    const rect = row.getBoundingClientRect();
+    row.dataset.fileLinkColumn = String(column);
+    row.style.setProperty("--file-column-x", `${caret.left - rect.left}px`);
+    row.style.setProperty("--file-column-y", `${caret.top - rect.top}px`);
+  }
+  if (caret.left >= bounds.left + 48 && caret.right <= bounds.right - 16) return;
+  for (let el = row.parentElement; el; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX !== "visible") {
+      el.scrollLeft += caret.left - bounds.left - bounds.width / 2;
+      return;
+    }
+  }
+  viewport.scrollLeft += caret.left - bounds.left - bounds.width / 2;
+}
+
 /**
  * A text selection in a virtualized file, kept as offsets into the file's text.
  * The browser's own selection can only reach mounted rows: an end whose row unmounts
@@ -136,14 +176,7 @@ export class SourceSelection {
     const line = this.#lineAt(clamped);
     const row = mounted.rows[line - mounted.firstLine];
     if (!row) return { node: mounted.rows[0]!, offset: 0 };
-    let column = clamped - this.#starts[line]!;
-    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const length = node.nodeValue?.length ?? 0;
-      if (column <= length) return { node, offset: column };
-      column -= length;
-    }
-    return { node: row, offset: row.childNodes.length };
+    return pointInSourceRow(row, clamped - this.#starts[line]!);
   }
 
   /**

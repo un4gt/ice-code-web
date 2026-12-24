@@ -5,7 +5,7 @@ import type {
   ContextMenuItem as TreeContextMenuItem,
   ContextMenuOpenContext as TreeContextMenuOpenContext,
 } from "@pierre/trees";
-import type { EnvironmentId, ProjectEntry } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectEntry, WorkspaceFileScope } from "@t3tools/contracts";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
@@ -50,6 +50,7 @@ import { isMacPlatform } from "~/lib/utils";
 import { type PreviewAction, subscribePreviewAction } from "../preview/previewActionBus";
 
 interface FileBrowserPanelProps {
+  workspace?: WorkspaceFileScope | undefined;
   environmentId: EnvironmentId;
   cwd: string;
   projectName: string;
@@ -156,6 +157,7 @@ function buildTreeEntries(
 }
 
 export default function FileBrowserPanel({
+  workspace,
   environmentId,
   cwd,
   projectName,
@@ -182,11 +184,11 @@ export default function FileBrowserPanel({
     error,
     isPending,
     loadingDirectories,
-  } = useDirectoryEntries(environmentId, cwd);
+  } = useDirectoryEntries(environmentId, cwd, workspace);
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
   const pathSearch = useProjectPathSearch(
-    { environmentId, cwd: hostFolder ? null : cwd, query: query.slice(0, 256) },
+    { environmentId, workspace, cwd: hostFolder ? null : cwd, query: query.slice(0, 256) },
     200,
     undefined,
     messages,
