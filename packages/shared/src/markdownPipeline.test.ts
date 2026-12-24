@@ -407,6 +407,26 @@ it("preserves footnotes and original code positions across a callout", () => {
   expect(markdown.slice(block?.position?.start.offset, block?.position?.end.offset)).toBe(code);
 });
 
+it("passes sandbox image and download destinations to the workspace renderer", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype)
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  const tree = processor.runSync(
+    processor.parse(
+      "![Pelican](sandbox:/mnt/data/pelican.png) [Model](sandbox:/mnt/data/pelican.blend)",
+    ),
+  );
+  expect(tree.children[0]).toMatchObject({
+    children: [
+      { tagName: "img", properties: { src: "sandbox:/mnt/data/pelican.png" } },
+      { type: "text", value: " " },
+      { tagName: "a", properties: { href: "sandbox:/mnt/data/pelican.blend" } },
+    ],
+  });
+});
+
 it("preserves in-app thread links through the shared Markdown sanitizer", () => {
   const processor = unified()
     .use(remarkParse)

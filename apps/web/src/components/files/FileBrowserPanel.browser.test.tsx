@@ -42,8 +42,11 @@ const pathSearch = {
 
 vi.mock("./useDirectoryEntries", () => ({ useDirectoryEntries: () => directory }));
 vi.mock("~/state/queries", () => ({ useProjectPathSearch: () => pathSearch }));
-vi.mock("~/fileContextMenu", () => ({
-  useFileContextMenu: () => ({ buildItems: () => [], activate: () => Promise.resolve() }),
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => true,
+  readEnvironmentScope: () => true,
+  readPreparedConnection: () => ({ httpBaseUrl: "https://files.example" }) as never,
 }));
 vi.mock("~/hooks/useWorkspaceMutationRefresh", () => ({ useWorkspaceMutationRefresh: () => {} }));
 
@@ -93,6 +96,43 @@ function withDirectoryListing(listing: readonly ProjectEntry[]): Disposable {
 }
 
 describe("FileBrowserPanel", () => {
+  it("offers browser preview for HTML files but not folders with the same extension", async () => {
+    using _listing = withDirectoryListing([
+      { path: "docs.html", kind: "directory" },
+      { path: "preview.HTM", kind: "file" },
+    ]);
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    using _menu = { [Symbol.dispose]: () => dismissContextMenu() };
+    const openMenu = async (path: string) => {
+      await vi.waitFor(() => expect(findTreeRow(path)).not.toBeNull());
+      findTreeRow(path)!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 2,
+        }),
+      );
+      await expect.element(page.getByRole("menuitem", { name: "Copy mention" })).toBeVisible();
+    };
+    const action = page.getByRole("menuitem", { name: "Open in browser", exact: true });
+    await openMenu("docs.html/");
+    await expect.element(action).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await openMenu("preview.HTM");
+    await expect.element(action).toBeVisible();
+  });
+
   it("copies with the pointer and returns to the row after keyboard dismissal", async () => {
     await using _screen = await render(
       <FileBrowserPanel

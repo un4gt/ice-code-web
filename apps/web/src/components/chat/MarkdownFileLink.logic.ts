@@ -7,6 +7,20 @@ import { m } from "../../i18n/messages";
 import type { MarkdownFileLinkMeta } from "../../markdown-links";
 import type { RemoteOpenMode } from "../../remoteOpen";
 
+export function sandboxProjectPath(href: string): string | null {
+  const prefix = "sandbox:/mnt/data/";
+  if (!href.startsWith(prefix)) return null;
+  try {
+    const path = decodeURIComponent(href.slice(prefix.length).split("#", 1)[0] ?? "");
+    if (path.includes("\\") || path.includes(":") || path.includes("\0")) return null;
+    return path.split("/").some((part) => part === "" || part === "." || part === "..")
+      ? null
+      : path;
+  } catch {
+    return null;
+  }
+}
+
 export function canUseMarkdownFileShellActions(
   environmentId: EnvironmentId | null,
   remoteOpenMode: RemoteOpenMode,

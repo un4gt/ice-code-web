@@ -1,4 +1,5 @@
 import {
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   EnvironmentId,
   ProjectId,
@@ -16,6 +17,7 @@ import { useRightPanelStore } from "../rightPanelStore";
 
 const state = vi.hoisted(() => ({
   allowed: true,
+  canRead: true,
   listeners: new Set<() => void>(),
   openEditor: vi.fn(),
   link: vi.fn(),
@@ -48,10 +50,12 @@ vi.mock(import("../state/session"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   const readEnvironmentScope = (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
     id !== null &&
+    (scope !== AuthFilesystemReadScope || state.canRead) &&
     (scope !== AuthOrchestrationOperateScope || id !== threadRef.environmentId || state.allowed);
   return {
     ...(await original()),
     readEnvironmentScope,
+    readPreparedConnection: () => ({ httpBaseUrl: "https://files.example" }) as never,
     useEnvironmentScope: (id: EnvironmentId | null, scope: AuthEnvironmentScope) =>
       useSyncExternalStore(
         (listener) => {
@@ -130,6 +134,7 @@ const serverConfig = {
 function setup() {
   using stack = new DisposableStack();
   state.allowed = true;
+  state.canRead = true;
   state.listeners.clear();
   state.pullRequests = [];
   state.openEditor.mockReset().mockResolvedValue(AsyncResult.success(undefined));
@@ -155,7 +160,7 @@ function setup() {
 
 async function renderMarkdown(text: string) {
   const screen = await render(<ChatMarkdown cwd="/work" threadRef={threadRef} text={text} />);
-  const anchor = () => screen.container.querySelector("a")!;
+  const anchor = () => screen.container.querySelector<HTMLElement>("a, button")!;
   return Object.assign(screen, {
     anchor,
     openContextMenu: () =>
@@ -175,6 +180,51 @@ async function renderMarkdown(text: string) {
 function offeredActions() {
   return state.choose.mock.lastCall![0].map((item: { id: string }) => item.id);
 }
+
+it.each(["docs/preview.html", "sandbox:/mnt/data/docs/preview.html"])(
+  "opens %s in an isolated browser tab and rechecks file access",
+  async (path) => {
+    using _setup = setup();
+    await using screen = await renderMarkdown(`[Preview](${path})`);
+    const preview = document.implementation.createHTMLDocument();
+    using open = vi.spyOn(window, "open").mockReturnValue({ document: preview } as Window);
+    const html = "<h1>Preview</h1>";
+    using request = vi.spyOn(window, "fetch").mockResolvedValue(
+      new Response(html, {
+        headers: { "Content-Type": "text/html", "Content-Disposition": "attachment" },
+      }),
+    );
+    state.search.mockResolvedValue(
+      AsyncResult.success({ relativeUrl: "/api/assets/grant/preview.html" }),
+    );
+    state.choose.mockResolvedValue("open-in-browser-tab");
+    await screen.openContextMenu();
+    expect(offeredActions()).toContain("open-in-browser-tab");
+    await vi.waitFor(() => expect(preview.querySelector("iframe")?.srcdoc).toContain(html));
+    expect(preview.querySelector("iframe")?.sandbox.contains("allow-same-origin")).toBe(false);
+    expect(preview.body.querySelector("h1")).toBeNull();
+    expect(request).toHaveBeenCalledWith(
+      "https://files.example/api/assets/grant/preview.html",
+      expect.anything(),
+    );
+    expect(state.search).toHaveBeenCalledWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        resource: {
+          _tag: "workspace-file",
+          threadId: threadRef.threadId,
+          path: "docs/preview.html",
+        },
+      },
+    });
+    state.choose.mockImplementationOnce(async () => {
+      state.canRead = false;
+      return "open-in-browser-tab";
+    });
+    await screen.openContextMenu();
+    expect(open).toHaveBeenCalledOnce();
+  },
+);
 
 async function setAllowed(allowed: boolean) {
   await act(async () => {

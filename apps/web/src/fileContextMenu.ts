@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 
 import { resolveDiffPathForWorkspace } from "./diffFileActions";
+import { isHtmlFile, useOpenHtmlFile } from "./browser/useOpenHtmlFile";
 import {
   revealInFileExplorerLabelForKind,
   revealInFileExplorerLabelForOs,
@@ -23,6 +24,7 @@ import type { MessageResolver } from "./i18n/messages";
 
 export type FileContextMenuAction =
   | "reveal-in-folder"
+  | "open-in-browser"
   | "open"
   /** Submenu parent; never the activated id. */
   | "open-with"
@@ -34,6 +36,7 @@ export interface FileContextMenuTarget {
   readonly filePath: string;
   readonly workspaceRoot: string | undefined;
   readonly repositoryRoot?: string | undefined;
+  readonly isDirectory?: boolean;
 }
 
 export function resolveFileContextMenuAbsolutePath(target: FileContextMenuTarget): string | null {
@@ -61,6 +64,7 @@ export interface FileContextMenuCapabilities {
 
 function buildFileContextMenuItems(input: {
   readonly hasAbsolutePath: boolean;
+  readonly canOpenHtml: boolean;
   readonly capabilities: FileContextMenuCapabilities;
   readonly resolve: MessageResolver;
 }): readonly ContextMenuItem<FileContextMenuAction>[] {
@@ -72,6 +76,9 @@ function buildFileContextMenuItems(input: {
       label: input.resolve(msg("Open", { $context: "verb, opens a file" })),
       icon: "pencil",
     });
+  }
+  if (input.canOpenHtml) {
+    items.push({ id: "open-in-browser", label: input.resolve(msg("Open in browser")) });
   }
   if (input.capabilities.revealLabel !== undefined) {
     items.push({
@@ -95,6 +102,7 @@ function buildFileContextMenuItems(input: {
 }
 
 export function useFileContextMenu(environmentId: EnvironmentId | null) {
+  const openHtml = useOpenHtmlFile(environmentId);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const resolve = useMessages();
@@ -114,12 +122,37 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
     editorIds: availableEditors,
   };
 
+  const canOpenHtml = (target: FileContextMenuTarget) =>
+    openHtml !== null &&
+    target.environmentId === environmentId &&
+    !target.isDirectory &&
+    Boolean(target.workspaceRoot) &&
+    isHtmlFile(target.filePath);
+  const buildItems = (target: FileContextMenuTarget) =>
+    buildFileContextMenuItems({
+      hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
+      canOpenHtml: canOpenHtml(target),
+      capabilities,
+      resolve,
+    });
+
   const activate = async (
     action: FileContextMenuAction,
     target: FileContextMenuTarget,
   ): Promise<void> => {
     const absolutePath = resolveFileContextMenuAbsolutePath(target);
     if (absolutePath === null || environmentId === null) return;
+
+    if (action === "open-in-browser") {
+      if (canOpenHtml(target) && target.workspaceRoot) {
+        await openHtml?.({
+          _tag: "draft-workspace-file",
+          cwd: target.workspaceRoot,
+          path: absolutePath,
+        });
+      }
+      return;
+    }
 
     const reveal = action === "reveal-in-folder";
     const editor =
@@ -154,11 +187,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
     position?: { x: number; y: number },
   ): Promise<void> => {
     const api = readLocalApi();
-    const items = buildFileContextMenuItems({
-      hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
-      capabilities,
-      resolve,
-    });
+    const items = buildItems(target);
     if (items.length === 0 || api === undefined) return;
     const clicked = await api.contextMenu.show(items, position);
     if (clicked === null) return;
@@ -166,12 +195,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
   };
 
   return {
-    buildItems: (target: FileContextMenuTarget) =>
-      buildFileContextMenuItems({
-        hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
-        capabilities,
-        resolve,
-      }),
+    buildItems,
     capabilities,
     activate,
     show,

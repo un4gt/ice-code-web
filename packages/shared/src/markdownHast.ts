@@ -105,7 +105,12 @@ export function rehypePreserveImageSourceMeta() {
   };
 }
 
-const IMAGE_SRC_PROTOCOLS = [...(defaultSchema.protocols?.src ?? []), "file", "t3-context"];
+const IMAGE_SRC_PROTOCOLS = [
+  ...(defaultSchema.protocols?.src ?? []),
+  "file",
+  "t3-context",
+  "sandbox",
+];
 
 // The sanitizer compares schemes case-sensitively, so lowercase accepted editor links first.
 function normalizeLocalEditorHref(href: string): string {
@@ -165,6 +170,7 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
       "file",
       "t3-citation",
       "t3-context",
+      "sandbox",
       THREAD_LINK_PROTOCOL,
       // Scheme only: the renderer's URL transform checks the rest of the link shape.
       ...LOCAL_FILE_LINK_SCHEMES,

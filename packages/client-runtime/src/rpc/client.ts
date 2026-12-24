@@ -124,6 +124,7 @@ const ICE_SUPPORTED_ASSET_RESOURCES: ReadonlySet<string> = new Set([
   "attachment",
   "project-favicon",
   "workspace-file",
+  "workspace-download",
   "media-file",
   "draft-workspace-file",
 ]);

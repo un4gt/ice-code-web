@@ -1,4 +1,7 @@
 import { m } from "../i18n/messages";
+import { useAssetUrlRefresh } from "../assets/assetUrls";
+import { isHtmlFile, useOpenHtmlFile } from "../browser/useOpenHtmlFile";
+import { sandboxProjectPath } from "./chat/MarkdownFileLink.logic";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -440,6 +443,7 @@ function safeUrl(value: string): string {
 }
 
 function markdownUrlTransform(href: string) {
+  if (sandboxProjectPath(href) !== null) return href;
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
@@ -648,6 +652,7 @@ function useChatMarkdownState(
   });
   const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
   const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
+  const openHtml = useOpenHtmlFile(environmentId);
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
@@ -987,6 +992,15 @@ function useChatMarkdownState(
       canOperateHost &&
       availableEditors.includes("file-manager");
     const mediaPath = mediaSource ?? fileLinkMeta.filePath;
+    const htmlPath = fileLinkMeta.workspaceRelativePath;
+    const htmlResource =
+      htmlPath && isHtmlFile(htmlPath)
+        ? threadRef
+          ? { _tag: "workspace-file" as const, threadId: threadRef.threadId, path: htmlPath }
+          : cwd
+            ? { _tag: "draft-workspace-file" as const, cwd, path: htmlPath }
+            : null
+        : null;
     const canPreviewMedia =
       mediaMimeTypeFromExtension(
         fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
@@ -1054,6 +1068,7 @@ function useChatMarkdownState(
             : undefined
         }
         revealLabel={revealInFileManagerLabel}
+        onOpenHtml={openHtml && htmlResource ? () => openHtml(htmlResource) : undefined}
         onOpenInBrowser={
           threadRef &&
           canOperatePreview &&
@@ -1140,9 +1155,11 @@ function visualizationPath(source: string): string | null {
 }
 
 function VisualizationFrame(props: { thread: ScopedThreadRef; reply: string; path: string }) {
+  const gt = useGT();
   const base = useEnvironmentHttpBaseUrl(props.thread.environmentId);
   const [document, setDocument] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel the frame request when the host or visualization changes.
   useEffect(() => {
     if (!base) return;
     const controller = new AbortController();
@@ -1166,13 +1183,13 @@ function VisualizationFrame(props: { thread: ScopedThreadRef; reply: string; pat
   if (!document) {
     return (
       <span className="text-muted-foreground">
-        {error ? "Visualization unavailable" : "Loading visualization…"}
+        {error ? gt("The file could not be loaded. Try again.") : gt("Loading…")}
       </span>
     );
   }
   return (
     <iframe
-      title={props.path.split(/[\\/]/).at(-1) || "Visualization"}
+      title={props.path.split(/[\\/]/).at(-1) || gt("Open file")}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       loading="lazy"
@@ -1205,6 +1222,71 @@ function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
       />
     );
   };
+}
+
+function SandboxDownload({
+  path,
+  thread,
+  children,
+}: {
+  path: string;
+  thread: ScopedThreadRef;
+  children: React.ReactNode;
+}) {
+  const gt = useGT();
+  const openHtml = useOpenHtmlFile(thread.environmentId);
+  const refresh = useAssetUrlRefresh(thread.environmentId, {
+    _tag: "workspace-download",
+    threadId: thread.threadId,
+    path,
+  });
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      const href = await refresh();
+      if (!href) throw new Error();
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = path.split("/").at(-1) ?? "";
+      anchor.click();
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: gt("The file could not be loaded. It may have been moved or deleted."),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      className="cursor-pointer text-primary underline underline-offset-2 disabled:opacity-60"
+      onClick={() => void download()}
+      onContextMenu={async (event) => {
+        const api = readLocalApi();
+        if (!openHtml || !isHtmlFile(path) || !api) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const action = await api.contextMenu.show(
+          [
+            { id: "open-in-browser-tab", label: gt("Open in browser") },
+            { id: "download", label: gt("Download") },
+          ],
+          { x: event.clientX, y: event.clientY },
+          contextMenuSourceOf(event),
+        );
+        if (action === "download") await download();
+        if (action === "open-in-browser-tab") {
+          await openHtml({ _tag: "workspace-file", threadId: thread.threadId, path });
+        }
+      }}
+    >
+      {children}
+    </button>
+  );
 }
 
 const CHAT_MARKDOWN_COMPONENTS = {
@@ -1366,6 +1448,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
       renderContextReference,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const artifact = href && sandboxProjectPath(href);
+    if (artifact && threadRef)
+      return (
+        <SandboxDownload path={artifact} thread={threadRef}>
+          {children}
+        </SandboxDownload>
+      );
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;
@@ -1725,7 +1814,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const copyMarkdown = markdownImageCopy(altText, srcString, authoredTitle);
     const { className, style: _style, width, height, ...imageProps } = props;
     const authoredSizeStyle = authoredImageSizeStyle(width, height);
-    const imageSource = classifyMarkdownImageSource(classifiedSrc, imageBaseDir ?? cwd);
+    const artifact = sandboxProjectPath(classifiedSrc);
+    const imageSource = artifact
+      ? { _tag: "WorkspaceFile" as const, path: artifact, relative: true as const }
+      : classifyMarkdownImageSource(classifiedSrc, imageBaseDir ?? cwd);
     const mediaKind = mediaKindFromPath(classifiedSrc);
     if (mediaKind === "audio") {
       const filePath = imageSource._tag === "WorkspaceFile" ? imageSource.path : null;
