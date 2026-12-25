@@ -28,6 +28,7 @@ import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connectio
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { useMockRpcMethods } from "../rpc/rpcTestFixtures.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentProject } from "./models.ts";
 import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
@@ -205,10 +206,20 @@ it.effect("lists, previews and saves a versioned file through the Ice workspace 
   }),
 );
 
+const makeLegacyHarness = Effect.fn("TestProjectCommands.makeLegacyHarness")(function* () {
+  yield* useMockRpcMethods(
+    WS_METHODS.projectsReadFile,
+    WS_METHODS.projectsWriteFile,
+    WS_METHODS.filesystemGetMetadata,
+    WS_METHODS.projectsEnsureScratch,
+  );
+  return yield* makeHarness();
+});
+
 describe("writeFile metadata", () => {
   it.effect("retires a saved overlay after an equal read succeeds, preserving newer drafts", () =>
     Effect.gen(function* () {
-      const h = yield* makeHarness();
+      const h = yield* makeLegacyHarness();
       const target = { environmentId: ENVIRONMENT_ID, cwd: "/repo", relativePath: "foo" };
       const query = h.commands.readFile({
         environmentId: ENVIRONMENT_ID,
@@ -250,7 +261,7 @@ describe("writeFile metadata", () => {
     "keeps a saved overlay when an older read uses different allowMissing options (confirmation: %s)",
     (allowMissing) =>
       Effect.gen(function* () {
-        const h = yield* makeHarness();
+        const h = yield* makeLegacyHarness();
         const target = { environmentId: ENVIRONMENT_ID, cwd: "/repo", relativePath: "foo" };
         const query = h.commands.readFile({
           environmentId: ENVIRONMENT_ID,
@@ -312,7 +323,7 @@ describe("writeFile metadata", () => {
 
   it.effect("preserves optional read results without seeding metadata for an absent file", () =>
     Effect.gen(function* () {
-      const h = yield* makeHarness();
+      const h = yield* makeLegacyHarness();
       h.readResponse.missing = true;
       const input = { cwd: "/repo", relativePath: "foo", allowMissing: true };
       expect.soft(decodeReadFileInput(input)).toEqual(input);
@@ -341,7 +352,7 @@ describe("writeFile metadata", () => {
 
   it.effect("does not restore old metadata from a read completed after a write", () =>
     Effect.gen(function* () {
-      const h = yield* makeHarness();
+      const h = yield* makeLegacyHarness();
       const threadId = ThreadId.make("stale-read-thread");
       h.registry.mount(h.commands.fileMetadataThread({ environmentId: ENVIRONMENT_ID, threadId }));
       const metadata = h.commands.fileMetadata({
@@ -384,7 +395,7 @@ describe("writeFile metadata", () => {
 
   it.effect("refreshes retained canonical and original paths after an aliased write", () =>
     Effect.gen(function* () {
-      const h = yield* makeHarness();
+      const h = yield* makeLegacyHarness();
       const threadId = ThreadId.make("write-metadata-thread");
       h.registry.mount(h.commands.fileMetadataThread({ environmentId: ENVIRONMENT_ID, threadId }));
       const atoms = ["/repo/foo", "/repo/./foo"].map((path) =>
@@ -425,7 +436,7 @@ describe("writeFile metadata", () => {
 describe("openScratch", () => {
   it.effect("resolves once the created project reaches the client store", () =>
     Effect.gen(function* () {
-      const { registry, storedProject, openScratch } = yield* makeHarness();
+      const { registry, storedProject, openScratch } = yield* makeLegacyHarness();
       const opening = yield* Effect.forkChild(openScratch);
       yield* Effect.yieldNow;
       registry.set(storedProject, PROJECT);

@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as Struct from "effect/Struct";
 
-import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** Ends a checkpoint diff the server cut off at its output size limit. */
 export const CHECKPOINT_DIFF_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -36,6 +36,7 @@ export type ThreadTurnRepositoryDiff = typeof ThreadTurnRepositoryDiff.Type;
 export const ThreadTurnDiff = TurnCountRange.mapFields(
   Struct.assign({
     threadId: ThreadId,
+    iceRunId: Schema.optionalKey(Schema.NullOr(RunId)),
     /** The thread folder's own patch; empty when that folder is not a Git repository. */
     diff: Schema.String,
     /** Tracked repositories that changed in the range. Absent when the thread has none. */

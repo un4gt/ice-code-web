@@ -14,8 +14,8 @@ import {
   ThreadId,
   TurnItemId,
   WS_METHODS,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadLaunchInput,
+  OrchestrationV2Command,
+  OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadProjection,
   type ProjectMutation,
 } from "@t3tools/contracts";
@@ -42,15 +42,20 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { RpcPermissionGuard } from "../rpc/client.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
   archiveThread,
+  forkThreadFromRun,
   interruptThreadTurn,
   promoteQueuedRun,
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
 } from "./commands.ts";
+
+const encodeLaunch = Schema.encodeEffect(OrchestrationV2ThreadLaunchInput);
+const encodeCommands = Schema.encodeEffect(Schema.Array(OrchestrationV2Command));
 
 const layerTestRandom = Layer.succeed(
   SecureRandom.SecureRandom,
@@ -126,6 +131,8 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
       environment: {
         capabilities: {
           repositoryIdentity: true,
+          threadFork: true,
+          worktreeLaunch: true,
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
         },
       },
@@ -263,47 +270,101 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
-  it.effect("preserves an existing worktree and branch during first-message launch", () =>
+  it.effect("launches a new worktree with the first message and never substitutes root", () =>
     Effect.gen(function* () {
       const launches: OrchestrationV2ThreadLaunchInput[] = [];
-      const supervisor = yield* makeSupervisor({ commands: [], projects: [], launches });
-
-      yield* startThreadTurn({
-        commandId: CommandId.make("launch-existing-worktree"),
-        threadId: v2ThreadId,
-        message: {
-          messageId: MessageId.make("message-existing-worktree"),
-          role: "user",
-          text: "Continue here",
-          attachments: [],
-        },
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [], launches });
+      const createThread = {
+        projectId: ProjectId.make("project-1"),
+        title: "Thread",
+        modelSelection: v2Projection.thread.modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
-        titleSeed: "Continue here",
-        bootstrap: {
-          createThread: {
-            projectId: ProjectId.make("project-1"),
-            title: "Thread",
-            modelSelection: v2Projection.thread.modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: "feature",
-            worktreePath: "/workspace/project-worktrees/feature",
-            createdAt: "2026-06-20T00:00:00.000Z",
+        branch: "feature",
+        worktreePath: null,
+        createdAt: "2026-06-20T00:00:00.000Z",
+      } as const;
+      const send = (bootstrap: NonNullable<Parameters<typeof startThreadTurn>[0]["bootstrap"]>) =>
+        startThreadTurn({
+          commandId: CommandId.make("launch-existing-worktree"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("message-existing-worktree"),
+            role: "user",
+            text: "Continue here",
+            attachments: [],
           },
-        },
-      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
-
-      expect(launches[0]).toMatchObject({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          titleSeed: "Continue here",
+          bootstrap,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        );
+      const prepareWorktree = {
+        projectCwd: "/workspace",
+        baseBranch: "main",
+        branch: "feature",
+        startFromOrigin: true,
+      };
+      yield* send({ createThread, prepareWorktree });
+      expect(launches).toHaveLength(1);
+      const launch = yield* encodeLaunch(launches[0]!);
+      expect(launch).toMatchObject({
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,
         workspaceStrategy: {
-          type: "existing_worktree",
-          worktreePath: "/workspace/project-worktrees/feature",
+          type: "worktree",
+          baseRef: "main",
           branch: "feature",
+          startFromOrigin: true,
         },
+        initialMessage: { text: "Continue here", attachments: [] },
       });
+      for (const bootstrap of [
+        { createThread: { ...createThread, worktreePath: "/workspace/project-worktrees/feature" } },
+        { prepareWorktree },
+        { createThread, prepareWorktree: { ...prepareWorktree, repositories: [{ path: "api" }] } },
+      ]) {
+        expect(yield* send(bootstrap).pipe(Effect.exit)).toMatchObject({ _tag: "Failure" });
+      }
+      expect(launches).toHaveLength(1);
+      expect(commands).toEqual([]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("forks the projected run in place or in a new worktree without sending a message", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const runId = RunId.make("1afa9cb8-ba14-4ec6-b344-bc1e63146097");
+      const targetThreadId = ThreadId.make("25715331-b626-4905-91fc-e569fd139cc1");
+      const workspaceStrategy = { type: "worktree", baseRef: "HEAD" } as const;
+      for (const extra of [{}, { workspaceStrategy }]) {
+        yield* forkThreadFromRun({
+          sourceThreadId: v2ThreadId,
+          targetThreadId,
+          runId,
+          title: "Copy",
+          ...extra,
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        );
+      }
+      const fork = {
+        type: "thread.fork",
+        sourceThreadId: v2ThreadId,
+        targetThreadId,
+        sourcePoint: { type: "run", runId },
+        title: "Copy",
+      };
+      const wireCommands = yield* encodeCommands(commands);
+      expect(wireCommands).toMatchObject([fork, { ...fork, workspaceStrategy }]);
+      expect(commands[0]).not.toHaveProperty("workspaceStrategy");
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

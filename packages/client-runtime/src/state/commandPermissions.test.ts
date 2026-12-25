@@ -1,4 +1,5 @@
 import { requestGuarded, runStreamGuarded } from "../rpc/client.ts";
+import { useMockRpcMethods } from "../rpc/rpcTestFixtures.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Option from "effect/Option";
@@ -18,6 +19,8 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   ThreadId,
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -71,6 +74,80 @@ const setup = Effect.gen(function* () {
 });
 
 describe("command permissions", () => {
+  it.effect(
+    "requires the destination's source control grant only for isolated forks and launches",
+    () =>
+      Effect.gen(function* () {
+        const registry = yield* setup;
+        const dispatch = createCommandPermissions(
+          runtime,
+          ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        );
+        const launch = createCommandPermissions(runtime, ORCHESTRATION_V2_WS_METHODS.launchThread);
+        const fork = { type: "thread.fork", sourcePoint: { type: "run" } };
+        const workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+        registry.set(sessions(env), AsyncResult.success(grant(false)));
+        expect(yield* dispatch.authorize(registry, env, fork).pipe(Effect.flip)).toMatchObject({
+          requiredPermission: AuthOrchestrationOperateScope,
+        });
+        registry.set(sessions(env), AsyncResult.success(grant(true)));
+        yield* dispatch.authorize(registry, env, fork);
+        for (const [permission, input] of [
+          [dispatch, { ...fork, workspaceStrategy }],
+          [launch, { workspaceStrategy }],
+        ] as const) {
+          expect(yield* permission.authorize(registry, env, input).pipe(Effect.flip)).toMatchObject(
+            { requiredPermission: AuthSourceControlWriteScope },
+          );
+          const scopes = [AuthOrchestrationOperateScope, AuthSourceControlWriteScope] as const;
+          registry.set(
+            sessions(env),
+            AsyncResult.success({ ...grant(true), scopes, permissions: scopes }),
+          );
+          yield* permission.authorize(registry, env, input);
+          registry.set(sessions(env), AsyncResult.success(grant(true)));
+          expect(registry.get(permission.permissionAtom(env, input))).toBe(false);
+        }
+      }),
+  );
+
+  it.effect("guards every terminal mutation with the destination's current operate grant", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      registry.mount(sessions(other));
+      const read = [AuthTerminalReadScope] as const;
+      const operate = [AuthTerminalOperateScope] as const;
+      registry.set(
+        sessions(other),
+        AsyncResult.success({ ...grant(false), scopes: operate, permissions: operate }),
+      );
+      for (const method of [
+        WS_METHODS.terminalOpen,
+        WS_METHODS.terminalWrite,
+        WS_METHODS.terminalResize,
+        WS_METHODS.terminalClear,
+        WS_METHODS.terminalClose,
+      ]) {
+        const command = createCommandPermissions(runtime, method);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({ ...grant(false), scopes: read, permissions: read }),
+        );
+        expect(registry.get(command.permissionAtom(env)), method).toBe(false);
+        expect((yield* command.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
+          "EnvironmentAuthorizationError",
+        );
+        yield* command.authorize(registry, other);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({ ...grant(false), scopes: operate, permissions: operate }),
+        );
+        expect(registry.get(command.permissionAtom(env))).toBe(true);
+        yield* command.authorize(registry, env);
+      }
+    }),
+  );
+
   it.effect("requires both file grants on the destination for a workspace save", () =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -421,6 +498,11 @@ it.effect(
   "refreshes linked environments after permitted writes and blocks a read-only session",
   () =>
     Effect.gen(function* () {
+      yield* useMockRpcMethods(
+        WS_METHODS.peerLinksList,
+        WS_METHODS.peerLinksLink,
+        WS_METHODS.peerLinksUnlink,
+      );
       const registry = yield* setup;
       const peer: PeerLinkSummary = {
         environmentId: EnvironmentId.make("peer"),
@@ -587,6 +669,7 @@ it.effect("honors exact empty permissions and preserves legacy parent grants", (
 
 it.effect("rejects protected unary and streamed RPCs outside a guarded command", () =>
   Effect.gen(function* () {
+    yield* useMockRpcMethods(WS_METHODS.scheduledTasksDelete, WS_METHODS.gitRunStackedAction);
     let writes = 0;
     const session = {
       client: {

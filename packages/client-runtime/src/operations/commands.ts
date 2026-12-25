@@ -15,6 +15,7 @@ import {
   type NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2WorktreeStrategy,
   type PlanId,
   type ProjectId,
   type ProjectIconOverride,
@@ -248,6 +249,7 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
+  readonly workspaceStrategy?: OrchestrationV2WorktreeStrategy;
   readonly title?: string;
 }
 
@@ -796,25 +798,38 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   const bootstrap = input.bootstrap?.createThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
-    const existingProjection =
-      bootstrap === undefined ? yield* getProjection(input.threadId) : null;
-    const thread = bootstrap ?? existingProjection!.thread;
-    // The Ice Code server currently only supports launching threads directly in the project root.
-    const workspaceStrategy = {
-      type: "root" as const,
-      ...(bootstrap?.branch === null || bootstrap?.branch === undefined
-        ? {}
-        : { branch: bootstrap.branch }),
-    };
+    if (
+      !bootstrap ||
+      bootstrap.worktreePath !== null ||
+      prepareWorktree?.repositories !== undefined
+    ) {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+      });
+    }
+    const workspaceStrategy = prepareWorktree
+      ? {
+          type: "worktree" as const,
+          baseRef: prepareWorktree.baseBranch,
+          ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
+          ...(prepareWorktree.startFromOrigin === undefined
+            ? {}
+            : { startFromOrigin: prepareWorktree.startFromOrigin }),
+        }
+      : {
+          type: "root" as const,
+          ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
+        };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
-      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-      projectId: thread.projectId,
-      title: input.titleSeed ?? thread.title,
+      projectId: bootstrap.projectId,
+      title: input.titleSeed ?? bootstrap.title,
       generateTitle: input.titleSeed !== undefined,
-      modelSelection: input.modelSelection ?? thread.modelSelection,
+      modelSelection: input.modelSelection ?? bootstrap.modelSelection,
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       workspaceStrategy,
@@ -1109,6 +1124,7 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
+    ...(input.workspaceStrategy ? { workspaceStrategy: input.workspaceStrategy } : {}),
     ...(input.title === undefined ? {} : { title: input.title }),
   });
 });

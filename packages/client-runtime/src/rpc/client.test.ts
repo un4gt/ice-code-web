@@ -1,8 +1,14 @@
 import {
+  AuthFilesystemReadScope,
+  clientRpcRequiredScopes,
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
   type ServerConfig,
   type ServerLifecycleStreamEvent,
+  type TerminalAttachInput,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -29,13 +35,17 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { subscribeTerminalBuffer, terminalOutputText } from "../state/terminal.ts";
 import {
   ICE_SUPPORTED_WS_OPERATIONS,
   isSupportedDispatchCommand,
   isSupportedWsOperation,
   refreshVcsBranch,
   request,
+  requestGuarded,
+  RpcPermissionGuard,
   runStream,
+  runStreamGuarded,
   subscribe,
   subscribeDynamicWithSession,
 } from "./client.ts";
@@ -85,6 +95,75 @@ const makeHarness = Effect.fn("TestEnvironmentRpc.makeHarness")(function* () {
 });
 
 describe("environment RPC", () => {
+  it.effect(
+    "waits for the matching terminal snapshot on a replacement socket before accepting input or output",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const target = { threadId: "thread", terminalId: "term-1" };
+        const snapshot = {
+          ...target,
+          cwd: "/home/remote",
+          worktreePath: null,
+          status: "running",
+          pid: 5,
+          exitCode: null,
+          exitSignal: null,
+          label: "Shell",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        };
+        const inputs: TerminalAttachInput[] = [];
+        const connected = yield* Deferred.make<void>();
+        const socket = (reconnected: boolean) =>
+          session({
+            [WS_METHODS.terminalAttach]: (input: TerminalAttachInput) => {
+              inputs.push(input);
+              return Stream.fromIterable([
+                ...(reconnected
+                  ? [
+                      { type: "output", ...target, data: "before snapshot" },
+                      {
+                        type: "snapshot",
+                        snapshot: { ...snapshot, threadId: "foreign", history: "wrong" },
+                      },
+                    ]
+                  : []),
+                {
+                  type: "snapshot",
+                  snapshot: { ...snapshot, history: reconnected ? "new" : "original" },
+                },
+              ]);
+            },
+          } as unknown as WsRpcProtocolClient);
+        yield* SubscriptionRef.set(activeSession, Option.some(socket(false)));
+        const result = yield* subscribeTerminalBuffer(
+          { ...target, cwd: "/home/remote" },
+          WS_METHODS.terminalAttach,
+        ).pipe(
+          Stream.tap((buffer) =>
+            buffer.version > 0 ? Deferred.succeed(connected, undefined) : Effect.void,
+          ),
+          Stream.take(4),
+          Stream.runCollect,
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(connected);
+        yield* SubscriptionRef.set(activeSession, Option.some(socket(true)));
+        const buffers = yield* Fiber.join(result);
+        expect(inputs.map((input) => input.resume)).toEqual([undefined, true]);
+        expect(
+          buffers.map((buffer) => [buffer.version, terminalOutputText(buffer.output)]),
+        ).toEqual([
+          [0, ""],
+          [1, "original"],
+          [0, ""],
+          [1, "new"],
+        ]);
+        expect(buffers[1]!.output.generation).not.toEqual(buffers[3]!.output.generation);
+      }),
+  );
+
   it.effect("rejects unsupported streaming commands without invoking the socket client", () =>
     Effect.gen(function* () {
       let called = false;
@@ -584,7 +663,12 @@ describe("Ice Code WS RPC allowlist", () => {
       WS_METHODS.vcsListRefs,
       WS_METHODS.vcsRefreshBranch,
       WS_METHODS.vcsRefreshStatus,
+      WS_METHODS.reviewGetBranchCommits,
       WS_METHODS.reviewGetDiffPreview,
+      WS_METHODS.workspaceListDirectory,
+      WS_METHODS.workspacePreviewFile,
+      WS_METHODS.workspaceReferenceFiles,
+      WS_METHODS.workspaceSaveFile,
       ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
       ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
       ORCHESTRATION_V2_WS_METHODS.getTurnItem,
@@ -596,6 +680,7 @@ describe("Ice Code WS RPC allowlist", () => {
       expect(isSupportedWsOperation(op)).toBe(true);
       expect(ICE_SUPPORTED_WS_OPERATIONS.has(op)).toBe(true);
     }
+    expect(isSupportedWsOperation(WS_METHODS.reviewGetDiffFileContents)).toBe(false);
     for (const cmd of [
       "thread.archive",
       "thread.unarchive",
@@ -617,6 +702,75 @@ describe("Ice Code WS RPC allowlist", () => {
     }
     expect(isSupportedDispatchCommand("thread.auto-settle.set")).toBe(false);
   });
+
+  it.effect("blocks legacy project and peer RPCs and unguarded Ice saves before dispatch", () =>
+    Effect.gen(function* () {
+      const { activeSession, supervisor } = yield* makeHarness();
+      const calls: string[] = [];
+      const client = new Proxy({} as WsRpcProtocolClient, {
+        get: (_, method) => {
+          calls.push(String(method));
+          throw new Error(`Unexpected socket call: ${String(method)}`);
+        },
+      });
+      yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+      const provide = Effect.provideService(
+        EnvironmentSupervisor.EnvironmentSupervisor,
+        supervisor,
+      );
+      const path = { cwd: "/repo", relativePath: "foo" };
+      const peer = { environmentId: EnvironmentId.make("peer") };
+      const thread = { ...peer, threadId: ThreadId.make("thread") };
+      const failures = yield* Effect.all([
+        request(WS_METHODS.projectsReadFile, path).pipe(Effect.flip),
+        requestGuarded(WS_METHODS.projectsWriteFile, { ...path, contents: "new" }).pipe(
+          Effect.flip,
+        ),
+        request(WS_METHODS.filesystemGetMetadata, { paths: ["/repo/foo"] }).pipe(Effect.flip),
+        request(WS_METHODS.projectsEnsureScratch, {}).pipe(Effect.flip),
+        request(WS_METHODS.peerLinksList, {}).pipe(Effect.flip),
+        request(WS_METHODS.peerLinksThreadHistoryPage, { ...thread, cursor: "page" }).pipe(
+          Effect.flip,
+        ),
+        requestGuarded(WS_METHODS.peerLinksLink, {
+          url: "https://box.example.test",
+          pairingCode: "test-code",
+          access: "auto",
+        }).pipe(Effect.flip),
+        requestGuarded(WS_METHODS.peerLinksUnlink, peer).pipe(Effect.flip),
+        requestGuarded(WS_METHODS.scheduledTasksDelete, { id: ScheduledTaskId.make("task") }).pipe(
+          Effect.flip,
+        ),
+        runStreamGuarded(WS_METHODS.gitRunStackedAction, {
+          actionId: "test-action",
+          cwd: "/repo",
+          action: "commit",
+        }).pipe(Stream.runDrain, Effect.flip),
+      ]).pipe(provide);
+      for (const failure of failures) {
+        expect(failure).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+          environmentId: TARGET.environmentId,
+        });
+      }
+      const events = yield* subscribe(WS_METHODS.peerLinksSubscribeThread, thread).pipe(
+        Stream.runCollect,
+        provide,
+      );
+      expect(events).toEqual([]);
+      const save = yield* requestGuarded(WS_METHODS.workspaceSaveFile, {
+        projectId: ProjectId.make("project"),
+        path: "foo",
+        expectedRevision: "r1",
+        text: "new",
+      }).pipe(provide, Effect.flip);
+      expect(save).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthFilesystemReadScope,
+      });
+      expect(calls).toEqual([]);
+    }),
+  );
 
   it.effect("allows supported assets.createUrl resources and blocks unsupported ones", () =>
     Effect.gen(function* () {
@@ -647,6 +801,91 @@ describe("Ice Code WS RPC allowlist", () => {
   );
 
   it.effect(
+    "requires current capabilities and scoped authorization for run forks and worktree launches",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const calls: unknown[] = [];
+        const dispatch = (input: unknown) => {
+          calls.push(input);
+          return Effect.succeed({ sequence: 1 });
+        };
+        const client = {
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: dispatch,
+          [ORCHESTRATION_V2_WS_METHODS.launchThread]: dispatch,
+        } as unknown as WsRpcProtocolClient;
+        const connect = (capabilities: ServerConfig["environment"]["capabilities"]) =>
+          SubscriptionRef.set(
+            activeSession,
+            Option.some({
+              ...session(client),
+              initialConfig: Effect.succeed({ environment: { capabilities } } as ServerConfig),
+            }),
+          );
+        const fork = {
+          type: "thread.fork",
+          targetThreadId: "b1c26f52-1cbe-497e-89f7-97d8038c1de0",
+          sourcePoint: { type: "run", runId: "467cfd07-678a-478d-a3d7-e74801105ec4" },
+        };
+        const workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+        const sideChat = { ...fork, sideChat: true, sourcePoint: { type: "latest_stable" } };
+        const isolated = { ...fork, workspaceStrategy };
+        const send = (input: unknown) =>
+          request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, input as never).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          );
+        const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+          workspaceStrategy,
+        } as never).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        const scopes: (readonly string[])[] = [];
+        const authorize = Effect.provideService(RpcPermissionGuard, {
+          authorize: (_id, method, input) => {
+            scopes.push(clientRpcRequiredScopes(method, input));
+            return Effect.void;
+          },
+        });
+        yield* connect({ repositoryIdentity: true, threadFork: true, worktreeLaunch: true });
+        expect(yield* send(fork).pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+        });
+        yield* send(fork).pipe(authorize);
+        yield* send(isolated).pipe(authorize);
+        yield* launch.pipe(authorize);
+        for (const malformed of [
+          { ...fork, targetThreadId: "bad" },
+          { ...fork, sourcePoint: { type: "run", runId: "provider-id" } },
+          { ...sideChat, workspaceStrategy },
+          { ...fork, workspaceStrategy: { type: "root" } },
+          { ...fork, workspaceStrategy: { ...workspaceStrategy, repositories: [] } },
+        ]) {
+          expect(yield* send(malformed).pipe(authorize, Effect.flip)).toMatchObject({
+            _tag: "EnvironmentRpcUnavailableError",
+          });
+        }
+        yield* connect({ repositoryIdentity: true, threadFork: true });
+        expect(yield* send(isolated).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        yield* connect({ repositoryIdentity: true });
+        expect(yield* send(fork).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        expect(yield* launch.pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        yield* send(sideChat);
+        expect(scopes).toEqual([
+          ["orchestration:operate"],
+          ["orchestration:operate", "source-control:write"],
+          ["orchestration:operate", "source-control:write"],
+        ]);
+        expect(calls).toEqual([fork, isolated, { workspaceStrategy }, sideChat]);
+      }),
+  );
+
+  it.effect(
     "allows non-empty thread.delete and project.delete while blocking worktree launch",
     () =>
       Effect.gen(function* () {
@@ -668,7 +907,13 @@ describe("Ice Code WS RPC allowlist", () => {
             return Effect.succeed({ sequence: 2 });
           },
         } as unknown as WsRpcProtocolClient;
-        yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(client),
+            initialConfig: Effect.succeed({ environment: { capabilities: {} } } as ServerConfig),
+          }),
+        );
 
         yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
           type: "thread.delete",

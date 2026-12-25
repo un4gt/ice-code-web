@@ -23,7 +23,7 @@ import {
   runAtomCommand,
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
-import { subscribe, subscribeDynamic, type EnvironmentRpcInput } from "../rpc/client.ts";
+import { subscribe, subscribeDynamicMapped, type EnvironmentRpcInput } from "../rpc/client.ts";
 import {
   applyTerminalAttachStreamEvent,
   applyTerminalMetadataStreamEvent,
@@ -36,6 +36,45 @@ import { terminalOutputText } from "./terminalOutput.ts";
 interface TerminalMetadataFeed {
   readonly terminals: ReadonlyArray<TerminalSummary>;
   readonly snapshotId: string | symbol;
+}
+
+export function subscribeTerminalBuffer(
+  input: TerminalAttachInput,
+  method: typeof WS_METHODS.terminalAttach | typeof WS_METHODS.terminalObserve,
+) {
+  let replied = false;
+  const target = { threadId: input.threadId, terminalId: input.terminalId };
+  return subscribeDynamicMapped(
+    method,
+    () =>
+      Effect.sync(() =>
+        method === WS_METHODS.terminalObserve
+          ? target
+          : {
+              ...input,
+              ...(replied ? { resume: true } : {}),
+              maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+            },
+      ),
+    (_session, _input, stream) => {
+      // A replacement socket must start non-writable until its own matching snapshot arrives.
+      let ready = false;
+      const matches = (key: typeof target) =>
+        key.threadId === target.threadId && key.terminalId === target.terminalId;
+      return stream.pipe(
+        Stream.filter((event) => {
+          if (event.type === "snapshot") {
+            if (!matches(event.snapshot)) return false;
+            replied = true;
+            ready = true;
+            return true;
+          }
+          return ready && matches(event) && (event.type !== "restarted" || matches(event.snapshot));
+        }),
+        Stream.scan(nextTerminalAttachSeedState, applyTerminalAttachStreamEvent),
+      );
+    },
+  );
 }
 
 export function createTerminalEnvironmentAtoms<R, E>(
@@ -79,35 +118,16 @@ export function createTerminalEnvironmentAtoms<R, E>(
   const atoms = {
     observe: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:terminal:observe",
+      idleTtlMs: 0,
       subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.terminalObserve>) =>
-        Stream.suspend(() =>
-          subscribe(WS_METHODS.terminalObserve, input).pipe(
-            Stream.scan(nextTerminalAttachSeedState, applyTerminalAttachStreamEvent),
-          ),
-        ),
+        subscribeTerminalBuffer(input, WS_METHODS.terminalObserve),
     }),
     attach: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:terminal:attach",
       // The server sizes the PTY to every attached viewer, so a closed view must detach now.
       idleTtlMs: 0,
-      subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.terminalAttach>) => {
-        // Retry an unanswered first attach unchanged so it can still open the shell.
-        let replied = false;
-        return subscribeDynamic(WS_METHODS.terminalAttach, () =>
-          Effect.sync(() => ({
-            ...input,
-            ...(replied ? { resume: true } : {}),
-            maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
-          })),
-        ).pipe(
-          Stream.onFirst(() =>
-            Effect.sync(() => {
-              replied = true;
-            }),
-          ),
-          Stream.scan(nextTerminalAttachSeedState, applyTerminalAttachStreamEvent),
-        );
-      },
+      subscribe: (input: TerminalAttachInput) =>
+        subscribeTerminalBuffer(input, WS_METHODS.terminalAttach),
     }),
     metadataFeed,
     metadata: (target: { readonly environmentId: EnvironmentId; readonly input: null }) =>

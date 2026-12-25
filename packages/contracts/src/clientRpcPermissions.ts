@@ -20,6 +20,11 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workspaceSaveFile]: AuthFilesystemWriteScope,
+  [WS_METHODS.terminalOpen]: AuthTerminalOperateScope,
+  [WS_METHODS.terminalWrite]: AuthTerminalOperateScope,
+  [WS_METHODS.terminalResize]: AuthTerminalOperateScope,
+  [WS_METHODS.terminalClear]: AuthTerminalOperateScope,
+  [WS_METHODS.terminalClose]: AuthTerminalOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -105,6 +110,24 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
+    method === ORCHESTRATION_V2_WS_METHODS.launchThread
+  ) {
+    const payload = input as
+      | { type?: unknown; sideChat?: unknown; workspaceStrategy?: { type?: unknown } }
+      | undefined;
+    const fork =
+      method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+      payload?.type === "thread.fork" &&
+      payload.sideChat !== true;
+    if (
+      (fork || method === ORCHESTRATION_V2_WS_METHODS.launchThread) &&
+      payload?.workspaceStrategy?.type === "worktree"
+    )
+      return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
+    if (fork) return [AuthOrchestrationOperateScope];
+  }
   if (method === WS_METHODS.workspaceSaveFile)
     return [AuthFilesystemReadScope, AuthFilesystemWriteScope];
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {

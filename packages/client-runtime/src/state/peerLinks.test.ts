@@ -21,6 +21,7 @@ import { TestClock } from "effect/testing";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
+import { useMockRpcMethods } from "../rpc/rpcTestFixtures.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
@@ -30,6 +31,10 @@ it.effect(
   "keeps loaded messages when a linked thread retries and reopens on the same snapshot",
   () =>
     Effect.gen(function* () {
+      yield* useMockRpcMethods(
+        WS_METHODS.peerLinksSubscribeThread,
+        WS_METHODS.peerLinksThreadHistoryPage,
+      );
       const recent = v2MessageRow("Recent message", 2);
       const older = v2MessageRow("Earlier message", 1);
       const snapshot = (historyCursor: string): OrchestrationV2ThreadStreamItem => ({

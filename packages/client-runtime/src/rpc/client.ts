@@ -14,6 +14,7 @@ import {
   type EnvironmentId,
   type ClientGuardedRpcTag,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2WorktreeStrategy,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -29,64 +30,9 @@ import { RpcClientError } from "effect/rpc";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { isSupportedWsOperation } from "./iceOperations.ts";
 
-export const ICE_SUPPORTED_WS_OPERATIONS: ReadonlySet<string> = new Set([
-  "agentSessions.scan",
-  "assets.createUrl",
-  "filesystem.browse",
-  "orchestration.dispatchCommand",
-  "orchestration.getArchivedShellSnapshot",
-  "orchestration.getFullThreadDiff",
-  "orchestration.getOlderSettledThreads",
-  "orchestration.getSubagentThread",
-  "orchestration.getThreadFamily",
-  "orchestration.getThreadProjection",
-  "orchestration.getTurnDiff",
-  "orchestration.getTurnItem",
-  "orchestration.launchThread",
-  "orchestration.searchMessages",
-  "orchestration.searchThreads",
-  "orchestration.subscribeShell",
-  "orchestration.subscribeThread",
-  "projects.mutate",
-  "provider.uploadFeedback",
-  "pullRequests.generateReviewGuide",
-  "pullRequests.reviewGuide",
-  "review.getDiffPreview",
-  "secrets.answerRequest",
-  "server.antigravityAction",
-  "server.discoverSourceControl",
-  "server.getConfig",
-  "server.getSettings",
-  "server.getUsageSummary",
-  "server.probe",
-  "server.refreshProviders",
-  "server.refreshUsageRates",
-  "server.reportClientActivity",
-  "server.updateSettings",
-  "subscribeAuthAccess",
-  "subscribeDeviceState",
-  "subscribeProjectClones",
-  "subscribeServerConfig",
-  "subscribeServerLifecycle",
-  "subscribeTerminalMetadata",
-  "subscribeVcsBranch",
-  "subscribeVcsStatus",
-  "terminal.attach",
-  "terminal.clear",
-  "terminal.close",
-  "terminal.observe",
-  "terminal.open",
-  "terminal.resize",
-  "terminal.write",
-  "vcs.listRefs",
-  "vcs.refreshBranch",
-  "vcs.refreshStatus",
-  "workspace.listDirectory",
-  "workspace.previewFile",
-  "workspace.referenceFiles",
-  "workspace.saveFile",
-]);
+export { ICE_SUPPORTED_WS_OPERATIONS, isSupportedWsOperation } from "./iceOperations.ts";
 
 const ICE_SUPPORTED_DISPATCH_COMMANDS: ReadonlySet<string> = new Set([
   "thread.create",
@@ -132,16 +78,19 @@ const ICE_SUPPORTED_ASSET_RESOURCES: ReadonlySet<string> = new Set([
   "draft-workspace-file",
 ]);
 
-export function isSupportedWsOperation(method: string): boolean {
-  return ICE_SUPPORTED_WS_OPERATIONS.has(method);
-}
-
 export function isSupportedDispatchCommand(commandType: string): boolean {
   return ICE_SUPPORTED_DISPATCH_COMMANDS.has(commandType);
 }
 
+const isWorktreeStrategy = Schema.is(OrchestrationV2WorktreeStrategy);
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function isSingleWorktree(value: unknown) {
+  return isWorktreeStrategy(value) && !("repositories" in value);
+}
+
 function unsupportedWsOperationDetail(tag: string, input: unknown): string | null {
-  if (!ICE_SUPPORTED_WS_OPERATIONS.has(tag)) {
+  if (!isSupportedWsOperation(tag)) {
     return `Operation "${tag}" is not supported by this Ice Code server.`;
   }
   if (tag === WS_METHODS.assetsCreateUrl) {
@@ -152,22 +101,41 @@ function unsupportedWsOperationDetail(tag: string, input: unknown): string | nul
     }
   }
   if (tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
-    const strategy = (input as { readonly workspaceStrategy?: { readonly type?: unknown } } | null)
-      ?.workspaceStrategy;
-    if (strategy?.type !== "root") {
-      return "Worktree thread launch is not supported by this Ice Code server.";
+    const launch = input as {
+      workspaceStrategy?: { type?: unknown };
+      reuseExistingThread?: unknown;
+    } | null;
+    const strategy = launch?.workspaceStrategy;
+    if (launch?.reuseExistingThread || (strategy?.type !== "root" && !isSingleWorktree(strategy))) {
+      return "Unsupported Ice Code workspace strategy.";
     }
   }
   if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
     const command = input as {
       readonly type?: unknown;
       readonly sideChat?: unknown;
+      readonly sourcePoint?: { type?: unknown; runId?: unknown };
+      readonly targetThreadId?: unknown;
+      readonly workspaceStrategy?: unknown;
     } | null;
     if (typeof command?.type !== "string" || !ICE_SUPPORTED_DISPATCH_COMMANDS.has(command.type)) {
       return `Command "${String(command?.type ?? "unknown")}" is not supported by this Ice Code server.`;
     }
-    if (command.type === "thread.fork" && command.sideChat !== true) {
-      return "Forking non-side-chat threads is not supported by this Ice Code server.";
+    if (command.type === "thread.fork") {
+      const point = command.sourcePoint;
+      if (command.sideChat === true) {
+        if (point?.type !== "latest_stable" || command.workspaceStrategy !== undefined)
+          return "Unsupported side chat fork.";
+      } else if (
+        point?.type !== "run" ||
+        typeof point.runId !== "string" ||
+        !uuid.test(point.runId) ||
+        typeof command.targetThreadId !== "string" ||
+        !uuid.test(command.targetThreadId) ||
+        (command.workspaceStrategy !== undefined && !isSingleWorktree(command.workspaceStrategy))
+      ) {
+        return "Unsupported run fork.";
+      }
     }
   }
   if (tag === WS_METHODS.projectsMutate) {
@@ -375,8 +343,27 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
     "environment.id": supervisor.target.environmentId,
     "rpc.method": tag,
   });
-  const unsupportedDetail = unsupportedWsOperationDetail(tag, input);
-  if (unsupportedDetail !== null) {
+  const ordinaryFork =
+    tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    "type" in input &&
+    input.type === "thread.fork" &&
+    input.sideChat !== true;
+  const worktree =
+    (ordinaryFork || tag === ORCHESTRATION_V2_WS_METHODS.launchThread) &&
+    "workspaceStrategy" in input &&
+    input.workspaceStrategy?.type === "worktree";
+  const capabilities =
+    ordinaryFork || worktree
+      ? yield* session.initialConfig.pipe(
+          Effect.map((config) => config.environment.capabilities),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+  if (
+    unsupportedWsOperationDetail(tag, input) !== null ||
+    (ordinaryFork && !capabilities?.threadFork) ||
+    (worktree && !capabilities?.worktreeLaunch)
+  ) {
     return yield* new EnvironmentRpcUnavailableError({
       environmentId: supervisor.target.environmentId,
       ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
@@ -463,7 +450,7 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
 }
 
-function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
+export function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   tag: TTag,
   makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
   mapStream: (

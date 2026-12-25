@@ -17,11 +17,14 @@ import {
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
+  provideCommandPermissions,
   environmentConnectionAtom,
 } from "./runtime.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type InterruptThreadTurnInput,
+  type StartThreadTurnInput,
+  type ForkThreadFromRunInput,
   type UpdateThreadMetadataInput,
   archiveThread,
   closeGuestShare,
@@ -352,7 +355,8 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     startTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:start-turn",
-      execute: startThreadTurn,
+      execute: (input: StartThreadTurnInput, registry) =>
+        startThreadTurn(input).pipe(provideCommandPermissions(runtime, registry)),
       scheduler,
       concurrency,
     }),
@@ -394,7 +398,8 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     forkFromRun: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:fork-from-run",
-      execute: forkThreadFromRun,
+      execute: (input: ForkThreadFromRunInput, registry) =>
+        forkThreadFromRun(input).pipe(provideCommandPermissions(runtime, registry)),
       scheduler,
       concurrency: {
         mode: "serial",

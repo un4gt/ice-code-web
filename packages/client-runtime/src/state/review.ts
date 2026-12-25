@@ -8,7 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
-import { request } from "../rpc/client.ts";
+import { isSupportedWsOperation, request } from "../rpc/client.ts";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import {
@@ -148,6 +148,7 @@ export function createReviewEnvironmentAtoms<R, E>(
           }),
         ),
     }),
+    supportsDiffFileContents: isSupportedWsOperation(WS_METHODS.reviewGetDiffFileContents),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:review:diff-file-contents",
       tag: WS_METHODS.reviewGetDiffFileContents,
