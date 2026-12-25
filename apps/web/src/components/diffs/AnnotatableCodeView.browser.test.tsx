@@ -59,9 +59,10 @@ function file(
   fileVersion = 1,
   type: FileDiffMetadata["type"] = "change",
   prevName?: string,
+  addedLine = "new",
 ) {
   const fileDiff = parsePatchFiles(
-    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+new\n`,
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+${addedLine}\n`,
     { cacheKeyPrefix: name },
   )[0]!.files[0]!;
   fileDiff.type = type;
@@ -136,7 +137,7 @@ describe("diff comment drafts", () => {
     await using screen = await render(view([original]), { container });
     await click("Comment on shared.ts");
     await typeComment("Keep this draft");
-    const refreshed = file("shared.ts", 2, "rename-pure", "old.ts");
+    const refreshed = file("shared.ts", 2, "rename-pure", "old.ts", "edited elsewhere");
     await screen.rerender(view([refreshed], "refreshed"));
     expect(editor().value).toBe("Keep this draft");
     expect(container.querySelector("mark")?.textContent).toBe("Line 1");
@@ -155,6 +156,7 @@ describe("diff comment drafts", () => {
       expect.objectContaining({
         filePath: "shared.ts",
         text: "Keep this draft",
+        diff: expect.stringContaining("+new"),
         selection: { ...range, endSide: "additions" },
       }),
     ]);

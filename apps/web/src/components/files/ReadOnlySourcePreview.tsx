@@ -1,5 +1,13 @@
 import { File, type FileOptions, Virtualizer } from "@pierre/diffs/react";
-import { type ClipboardEvent, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type MouseEvent,
+  type RefObject,
+  type UIEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { DiffWorkerPoolProvider } from "~/components/DiffWorkerPoolProvider";
 import { useClientSettings } from "~/hooks/useSettings";
@@ -10,22 +18,14 @@ import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { FILE_LINK_REVEAL_UNSAFE_CSS } from "./fileSurfaceChrome";
 import { SourceSelection } from "./sourceSelection";
 
-export default function ReadOnlySourcePreview(props: {
-  readonly name: string;
-  readonly text: string;
-  readonly cacheKey?: string;
-  readonly onPostRender?: FileOptions<unknown, undefined>["onPostRender"];
-  /** A preview's own wrap toggle; omitted follows the word wrap setting. */
-  readonly wordWrap?: boolean;
-}) {
-  const resolvedTheme = useRenderedAppearance();
-  const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
-  const wordWrap = props.wordWrap ?? defaultWordWrap;
-  const { text, onPostRender } = props;
-  const wrapper = useRef<HTMLDivElement>(null);
+export function useReadOnlySourceSelection(
+  wrapper: RefObject<HTMLDivElement | null>,
+  text: string | null,
+) {
   const [selection] = useState(() => new SourceSelection());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the document's selection, which only it reports
   useEffect(() => {
+    if (text === null) return;
     const root = () => wrapper.current?.querySelector("diffs-container")?.shadowRoot;
     const sync = () => {
       const shadowRoot = root();
@@ -44,7 +44,8 @@ export default function ReadOnlySourcePreview(props: {
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", release, true);
     };
-  }, [selection, text]);
+  }, [selection, text, wrapper]);
+  if (text === null) return null;
   const copySelection = (event: ClipboardEvent<HTMLDivElement>) => {
     const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
     const copied = root ? selection.copy(root, text) : undefined;
@@ -52,23 +53,41 @@ export default function ReadOnlySourcePreview(props: {
     event.clipboardData.setData("text/plain", copied);
     event.preventDefault();
   };
+  return {
+    render: (root: ShadowRoot) => selection.render(root, text),
+    handlers: {
+      onCopy: copySelection,
+      onPointerDown: (event: MouseEvent) => selection.press(event.button !== 0 || event.shiftKey),
+      // Scrolling unmounts rows before the selection change is reported.
+      onScrollCapture: (event: UIEvent<HTMLDivElement>) => {
+        const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
+        if (root) selection.sync(root, text);
+      },
+    },
+  };
+}
+
+export default function ReadOnlySourcePreview(props: {
+  readonly name: string;
+  readonly text: string;
+  readonly cacheKey?: string;
+  readonly onPostRender?: FileOptions<unknown, undefined>["onPostRender"];
+  /** A preview's own wrap toggle; omitted follows the word wrap setting. */
+  readonly wordWrap?: boolean;
+}) {
+  const resolvedTheme = useRenderedAppearance();
+  const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
+  const wordWrap = props.wordWrap ?? defaultWordWrap;
+  const { text, onPostRender } = props;
+  const wrapper = useRef<HTMLDivElement>(null);
+  const selection = useReadOnlySourceSelection(wrapper, text);
   const drawSelection: NonNullable<typeof onPostRender> = (node, instance, phase) => {
-    if (phase !== "unmount" && node.shadowRoot) selection.render(node.shadowRoot, text);
+    if (phase !== "unmount" && node.shadowRoot) selection?.render(node.shadowRoot);
     return onPostRender?.(node, instance, phase);
   };
   return (
     <DiffWorkerPoolProvider>
-      <div
-        ref={wrapper}
-        className="contents"
-        onCopy={copySelection}
-        onPointerDown={(event) => selection.press(event.button !== 0 || event.shiftKey)}
-        // Scrolling unmounts rows, and a selection made in the same task has not been reported yet.
-        onScrollCapture={(event) => {
-          const root = event.currentTarget.querySelector("diffs-container")?.shadowRoot;
-          if (root) selection.sync(root, text);
-        }}
-      >
+      <div ref={wrapper} className="contents" {...selection?.handlers}>
         <Virtualizer
           key={`${props.name}:${resolvedTheme}:${props.text.length}`}
           className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"

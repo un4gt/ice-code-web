@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, WorkspaceFilePreview, WorkspaceFileScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -23,6 +23,8 @@ interface FileEdit {
   contents: string;
   saving: boolean;
   error: string | null;
+  saveFailure?: string | null;
+  comparedRevision?: string | null;
   // A save reply supersedes the old cached preview until the next read arrives.
   superseded?: WorkspaceFilePreview;
   release?: () => void;
@@ -73,7 +75,24 @@ export function useWorkspaceFile({
   const contents = pending && edit ? edit.contents : source;
   const writable = canSave && isWritablePreview(disk) && result._tag !== "Failure";
   const conflict = pending && edit && disk && edit.base.revision !== disk.revision;
+  const comparable = conflict && isWritablePreview(disk) && result._tag === "Success" ? disk : null;
+  const compared = comparable && edit?.comparedRevision === comparable.revision ? comparable : null;
   const refresh = () => registry.refresh(query);
+  const readDisk = () =>
+    executeAtomQuery(registry, query, {
+      refresh: true,
+      reportFailure: false,
+      reportDefect: false,
+    });
+  const toggleComparison = () => {
+    const current = registry.get(editAtom);
+    if (!current?.release || !comparable || current.saving) return;
+    registry.set(editAtom, {
+      ...current,
+      error: null,
+      comparedRevision: compared ? null : comparable.revision,
+    });
+  };
 
   const keepDraft = () => {
     const unmount = registry.mount(editAtom);
@@ -105,14 +124,23 @@ export function useWorkspaceFile({
       contents: next,
       saving: current?.saving ?? false,
       error: current?.error ?? null,
+      saveFailure: current?.saveFailure ?? null,
+      comparedRevision: current?.comparedRevision ?? null,
       ...(current?.superseded ? { superseded: current.superseded } : {}),
       release: current?.release ?? keepDraft(),
     });
     if (!current?.release) onPendingChange(input.path, true);
   };
-  const save = async () => {
+  const save = async (replacement?: WritableFile) => {
     const current = registry.get(editAtom);
-    if (!input || !writable || !current?.release || current.saving || conflict) return;
+    if (!input || !writable || !current?.release || current.saving) return;
+    if (replacement) {
+      if (
+        replacement.revision !== current.comparedRevision ||
+        !window.confirm(gt("Replace the disk version with your draft?"))
+      )
+        return;
+    } else if (conflict) return;
     const text = fileTextForSave(current.base.text, current.contents);
     if (!validFileText(text)) {
       registry.set(editAtom, {
@@ -121,24 +149,44 @@ export function useWorkspaceFile({
       });
       return;
     }
-    registry.set(editAtom, { ...current, saving: true, error: null });
+    registry.set(editAtom, { ...current, saving: true, error: null, saveFailure: null });
+    if (replacement) {
+      const checked = await readDisk();
+      const latest = registry.get(editAtom);
+      if (!latest || latest.release !== current.release) return;
+      if (
+        checked._tag !== "Success" ||
+        !isWritablePreview(checked.value) ||
+        checked.value.revision !== replacement.revision ||
+        latest.contents !== current.contents
+      ) {
+        registry.set(editAtom, {
+          ...latest,
+          saving: false,
+          comparedRevision: null,
+          error: gt("Review the latest version before saving. Your draft is kept."),
+        });
+        return;
+      }
+    }
     const answer = await runAtomCommand(
       registry,
       projectEnvironment.saveFile,
       {
         environmentId,
-        input: { ...input, expectedRevision: current.base.revision, text },
+        input: { ...input, expectedRevision: replacement?.revision ?? current.base.revision, text },
       },
       { reportFailure: false, reportDefect: false },
     );
     const latest = registry.get(editAtom);
-    if (!latest) return;
+    if (!latest || latest.release !== current.release) return;
     if (answer._tag === "Failure") {
       const cause = Cause.squash(answer.cause);
       registry.set(editAtom, {
         ...latest,
         saving: false,
-        error:
+        comparedRevision: null,
+        saveFailure:
           thrownErrorMessage(cause, messages) ?? gt("Could not save file. Your edits are kept."),
       });
     } else {
@@ -165,7 +213,7 @@ export function useWorkspaceFile({
     }
     refresh();
   };
-  const discard = () => {
+  const discard = async () => {
     const current = registry.get(editAtom);
     if (
       !input ||
@@ -174,10 +222,26 @@ export function useWorkspaceFile({
       !window.confirm(gt("Discard your unsaved edits and reload the file?"))
     )
       return;
+    registry.set(editAtom, { ...current, saving: true });
+    const checked = await readDisk();
+    const latest = registry.get(editAtom);
+    if (!latest || latest.release !== current.release) return;
+    if (
+      checked._tag !== "Success" ||
+      checked.value.text === null ||
+      checked.value.truncated ||
+      latest.contents !== current.contents
+    ) {
+      registry.set(editAtom, {
+        ...latest,
+        saving: false,
+        error: gt("Could not reload file. Your draft is kept."),
+      });
+      return;
+    }
     registry.set(editAtom, null);
     current.release();
     onPendingChange(input.path, false);
-    refresh();
   };
   const error =
     result._tag === "Failure"
@@ -196,15 +260,23 @@ export function useWorkspaceFile({
     error,
     refresh,
     change,
-    save,
+    save: () => save(),
+    conflict: Boolean(conflict),
+    canCompare: Boolean(comparable),
+    comparisonText: compared ? editableText(compared.text) : null,
+    toggleComparison,
+    replace: () => (compared && writable ? save(compared) : undefined),
+    getDraftText: () => (pending && edit ? fileTextForSave(edit.base.text, edit.contents) : null),
     discard,
     pending,
     writable,
     canSaveFiles: canSave,
     saving: Boolean(edit?.saving),
     canSave: writable && pending && !edit?.saving && !conflict,
-    saveError: conflict
-      ? gt("File changed on disk. Copy your edits before reloading.")
-      : (edit?.error ?? (pending ? error : null)),
+    saveError:
+      edit?.error ??
+      (conflict
+        ? gt("File changed on disk. Your draft is kept.")
+        : (edit?.saveFailure ?? (pending ? error : null))),
   };
 }

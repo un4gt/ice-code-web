@@ -46,6 +46,7 @@ import { olderSettledThreads, threadFamilies } from "./threads";
 import { isPaginatedBranchesNextPagePending } from "./paginatedBranches";
 import { projectContentSearch, projectEnvironment } from "./projects";
 import { useEnvironmentQuery } from "./query";
+import { revisionedQuery } from "./revisionedQuery";
 import { vcsEnvironment } from "./vcs";
 
 const PROJECT_PATH_SEARCH_DEBOUNCE_MS = 120;
@@ -482,7 +483,7 @@ export function useCheckpointDiff(
     target.fromTurnCount !== null &&
     target.toTurnCount !== null;
   const fullThreadTarget =
-    enabled && target.fromTurnCount === 0
+    enabled && target.fromTurnCount === 0 && target.toTurnCount !== 1
       ? {
           environmentId: target.environmentId!,
           input: {
@@ -493,7 +494,7 @@ export function useCheckpointDiff(
         }
       : null;
   const turnTarget =
-    enabled && target.fromTurnCount !== 0
+    enabled && !fullThreadTarget
       ? {
           environmentId: target.environmentId!,
           input: {
@@ -508,7 +509,9 @@ export function useCheckpointDiff(
     fullThreadTarget === null ? null : orchestrationEnvironment.fullThreadDiff(fullThreadTarget),
   );
   const turn = useEnvironmentQuery(
-    turnTarget === null ? null : orchestrationEnvironment.turnDiff(turnTarget),
+    turnTarget === null
+      ? null
+      : revisionedQuery(orchestrationEnvironment.turnDiff(turnTarget), target.cacheScope),
   );
   return fullThreadTarget === null ? turn : fullThread;
 }

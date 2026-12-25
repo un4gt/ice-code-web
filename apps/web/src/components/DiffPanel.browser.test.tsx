@@ -33,8 +33,15 @@ const state = vi.hoisted(() => ({
   thread: null as ReturnType<typeof makeThreadFixture> | null,
   threadRef: null as ScopedThreadRef | null,
   previews: new Map<string | null, ResultAtom<ReviewDiffPreviewResult>>(),
+  patches: new Map<string, ResultAtom<ReviewDiffPreviewSource>>(),
+  runs: [] as unknown[],
   patch: null as unknown as ResultAtom<ReviewDiffPreviewSource>,
   diffFilesCollapsed: false,
+  canReadFiles: true,
+  readStatus: vi.fn(),
+  readPreview: vi.fn(),
+  readPatch: vi.fn(),
+  readTurn: vi.fn(),
   project: {
     workspaceRoot: "/project",
     repositoryIdentity: null as { rootPath: string } | null,
@@ -54,16 +61,24 @@ vi.mock("~/state/server", () => ({
 }));
 vi.mock("~/state/review", () => ({
   reviewEnvironment: {
-    diffPreview: ({ input }: { input: { baseRef?: string } }) =>
-      state.previews.get(input.baseRef ?? null)!,
+    diffPreview: (target: { input: { baseRef?: string } }) => {
+      state.readPreview(target);
+      return state.previews.get(target.input.baseRef ?? null)!;
+    },
     branchCommits: () => state.commits,
-    diffFilePatch: () => state.patch,
+    diffFilePatch: (target: { input: { request: { file: { path: string } } } }) => {
+      state.readPatch(target);
+      return state.patches.get(target.input.request.file.path) ?? state.patch;
+    },
     diffFileContents: {},
   },
 }));
 vi.mock("~/state/vcs", () => ({
   vcsEnvironment: {
-    status: () => state.status,
+    status: () => {
+      state.readStatus();
+      return state.status;
+    },
     listRefs: ({ input }: { input: { refKind: "local" | "remote" } }) =>
       input.refKind === "local" ? state.localRefs : state.remoteRefs,
   },
@@ -73,10 +88,16 @@ vi.mock("~/state/entities", () => ({
   useProject: () => state.project,
   useThreadCheckpointSummaries: () => state.checkpoints,
   useQuietThreadVisibleTurnItems: () => [],
-  useQuietThreadProjection: () => null,
+  useQuietThreadProjection: () => ({
+    projection: { runs: state.runs, checkpoints: [], checkpointScopes: [] },
+  }),
 }));
 vi.mock("~/state/filesystem", () => ({
-  useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
+  useFilesystemReadAccess: () => ({
+    canReadFiles: state.canReadFiles,
+    isPending: false,
+    error: null,
+  }),
   filesystemEnvironment: {},
 }));
 vi.mock("~/hooks/useThreadRouteTarget", () => ({ useThreadRouteRef: () => state.threadRef }));
@@ -91,7 +112,10 @@ vi.mock("~/hooks/useTheme", () => ({
   subscribeRenderedAppearance: () => () => {},
 }));
 vi.mock("~/state/queries", () => ({
-  useCheckpointDiff: () => ({ data: state.checkpointDiff, error: null, isPending: false }),
+  useCheckpointDiff: (target: unknown, options: { enabled: boolean }) => {
+    if (options.enabled) state.readTurn(target);
+    return { data: options.enabled ? state.checkpointDiff : null, error: null, isPending: false };
+  },
   useTurnItemDetail: () => ({
     data: state.toolCallItem ? { item: state.toolCallItem } : null,
     error: null,
@@ -146,6 +170,13 @@ function setup(failedBaseRef: string | null) {
   };
   reset();
   state.diffFilesCollapsed = false;
+  state.canReadFiles = true;
+  state.readStatus.mockClear();
+  state.readPreview.mockClear();
+  state.readPatch.mockClear();
+  state.readTurn.mockClear();
+  state.patches.clear();
+  state.runs = [];
   state.project = { workspaceRoot: "/project", repositoryIdentity: null };
   state.toolCallItem = null;
   state.checkpoints = [];
@@ -321,6 +352,148 @@ it.each([false, true])(
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   },
 );
+
+it("finds a line in a collapsed file beyond the first batch of a single commit", async () => {
+  using context = setup("origin/orphan");
+  state.diffFilesCollapsed = true;
+  const sha = "a".repeat(40);
+  const metadata = preview();
+  const files = Array.from({ length: 64 }, (_, i) => ({
+    path: `file-${i}.txt`,
+    previousPath: null,
+    additions: 1,
+    deletions: 1,
+  }));
+  const source = {
+    ...metadata.sources[0]!,
+    kind: "commit" as const,
+    id: sha,
+    headRef: sha,
+    baseRef: null,
+    files,
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  for (const file of files) {
+    const path = file.path;
+    const line = path === "file-63.txt" ? "needle" : "other";
+    state.patches.set(
+      path,
+      Atom.make(
+        AsyncResult.success({
+          ...source,
+          files: [file],
+          diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+${line}\n`,
+        }),
+      ),
+    );
+  }
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, null);
+  useDiffPanelStore.getState().selectCommit(context.threadRef, sha);
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  expect(state.readPreview).toHaveBeenCalledWith({
+    environmentId: context.threadRef.environmentId,
+    input: expect.objectContaining({ commitSha: sha, metadataOnly: true }),
+  });
+  const lastPatch = expect.objectContaining({
+    input: expect.objectContaining({
+      request: expect.objectContaining({
+        commitSha: sha,
+        file: expect.objectContaining({ path: "file-63.txt", sourceKind: "commit" }),
+      }),
+    }),
+  });
+  expect(state.readPatch).not.toHaveBeenCalledWith(lastPatch);
+  await userEvent.click(screen.getByRole("button", { name: "Find in diff" }));
+  await userEvent.keyboard("needle");
+  await vi.waitFor(() => expect(state.readPatch).toHaveBeenCalledWith(lastPatch));
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByText("needle", { exact: true })).toBeVisible();
+});
+
+it.each([true, false])(
+  "uses only recorded local turn numbers and checks the run ID (match %s)",
+  async (matches) => {
+    using context = setup("origin/orphan");
+    state.canReadFiles = false;
+    const requestedAt = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+    state.runs = [
+      { id: "inherited", status: "completed", ordinal: 1, requestedAt },
+      { id: "local", status: "completed", ordinal: 6, iceDiffTurnCount: 1, requestedAt },
+      { id: "queued", status: "queued", ordinal: 7, requestedAt },
+    ];
+    state.checkpointDiff = {
+      iceRunId: RunId.make(matches ? "local" : "another"),
+      diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+verified\n",
+    };
+    await using screen = await render(
+      <RegistryContext.Provider value={context.registry}>
+        <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+          <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    expect(state.readTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...context.threadRef,
+        fromTurnCount: 0,
+        toTurnCount: 1,
+        cacheScope: "turn:local",
+      }),
+    );
+    if (matches) {
+      await expect.element(screen.getByText("verified", { exact: true })).toBeVisible();
+    } else {
+      await expect
+        .element(screen.getByText("The selected turn changed. Refresh the thread."))
+        .toBeVisible();
+      await expect.element(screen.getByText("verified", { exact: true })).not.toBeInTheDocument();
+    }
+    expect(state.readPreview).not.toHaveBeenCalled();
+  },
+);
+
+it("shows recorded turns without querying the host filesystem on a read-only conversation link", async () => {
+  using context = setup("origin/orphan");
+  state.canReadFiles = false;
+  state.checkpoints = [
+    {
+      runId: "stored",
+      checkpointTurnCount: 5,
+      checkpointRef: "ref",
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  state.checkpointDiff = {
+    diff: "diff --git a/remote.txt b/remote.txt\n--- a/remote.txt\n+++ b/remote.txt\n@@ -1 +1 @@\n-old\n+recorded\n",
+  };
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  expect(state.readStatus).not.toHaveBeenCalled();
+  expect(state.readPreview).not.toHaveBeenCalled();
+  expect(state.readPatch).not.toHaveBeenCalled();
+  expect(state.readTurn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      ...context.threadRef,
+      fromTurnCount: 4,
+      toTurnCount: 5,
+    }),
+  );
+  await expect.element(screen.getByText("recorded", { exact: true })).toBeVisible();
+});
 
 it("says a turn diff cut off at the server's size limit is incomplete", async () => {
   using context = setup("origin/orphan");

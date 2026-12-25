@@ -22,11 +22,13 @@ import {
   FolderTreeIcon,
   PilcrowIcon,
   Rows3Icon,
+  SearchIcon,
   TextWrapIcon,
   ChevronRightIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
 } from "lucide-react";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { useCodeViewFileReveal } from "./diffs/useCodeViewFileReveal";
@@ -260,11 +262,26 @@ export default function DiffPanel({
   const [hideTestFiles, setHideTestFiles] = useHideTestFiles();
   const [baseRefQuery, setBaseRefQuery] = useState("");
   // The open commit menu keeps the list it opened with, so rows do not move under the pointer.
-  const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
+  const [openCommitMenu, setOpenCommitMenu] = useState<{
+    scope: string;
+    data: ReviewBranchCommitsResult;
+  } | null>(null);
 
   const routeThreadRef = useThreadRouteRef();
   const activeThreadId = routeThreadRef?.threadId ?? null;
-  const activeThread = useQuietThreadShell(routeThreadRef);
+  const shell = useQuietThreadShell(routeThreadRef);
+  const repositoryStructure = useQuietThreadProjection(routeThreadRef);
+  // A settled thread may have a loaded projection but no entry in the shell snapshot.
+  const detail = repositoryStructure?.projection.thread;
+  const activeThread =
+    shell ??
+    (routeThreadRef && detail?.id === routeThreadRef.threadId
+      ? {
+          environmentId: routeThreadRef.environmentId,
+          projectId: detail.projectId,
+          worktreePath: detail.worktreePath,
+        }
+      : null);
   const fileAccess = useFilesystemReadAccess(activeThread?.environmentId ?? null, messages);
   const { canReadFiles } = fileAccess;
   const activeProjectId = activeThread?.projectId ?? null;
@@ -287,7 +304,7 @@ export default function DiffPanel({
   );
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
   const gitStatusQuery = useEnvironmentQuery(
-    activeThread !== null && activeThread !== undefined && activeCwd != null
+    canReadFiles && activeThread != null && activeCwd != null
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,
           input: { cwd: activeCwd },
@@ -303,12 +320,11 @@ export default function DiffPanel({
   const threadFolderIsRepo = gitStatusQuery.data?.isRepo ?? true;
   // The checkout the Git scopes read: the thread's folder, or a repository the thread changed.
   // A plain folder has no history of its own, so it starts on the latest one changed.
-  const repositoryStructure = useQuietThreadProjection(routeThreadRef);
   const tracksFolders = (activeProject?.trackedFolders?.length ?? 0) > 0;
   const threadWorktreePath = activeThread?.worktreePath ?? null;
   // Unchanged repositories are listed too: work done outside a turn only shows in these scopes.
   const taskFolderQuery = useEnvironmentQuery(
-    visible && tracksFolders && activeThread != null && threadWorktreePath !== null
+    canReadFiles && visible && tracksFolders && activeThread != null && threadWorktreePath !== null
       ? filesystemEnvironment.taskFolder({
           environmentId: activeThread.environmentId,
           input: { worktreePath: threadWorktreePath },
@@ -316,7 +332,7 @@ export default function DiffPanel({
       : null,
   );
   const projectFoldersQuery = useEnvironmentQuery(
-    visible && tracksFolders && activeThread != null && threadWorktreePath === null
+    canReadFiles && visible && tracksFolders && activeThread != null && threadWorktreePath === null
       ? filesystemEnvironment.listFolders({
           environmentId: activeThread.environmentId,
           input: { projectId: activeThread.projectId },
@@ -339,19 +355,28 @@ export default function DiffPanel({
   const gitCwd = gitRepository?.cwd ?? activeCwd;
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadRef);
-  const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
+  const checkpointRuns = new Set(turnDiffSummaries.map((turn) => turn.runId));
+  const recordedTurns = (repositoryStructure?.projection.runs ?? []).flatMap((run) => {
+    if (run.iceDiffTurnCount === undefined || run.status === "queued" || checkpointRuns.has(run.id))
+      return [];
+    return [
+      {
+        runId: run.id,
+        checkpointTurnCount: run.iceDiffTurnCount,
+        repositories: undefined,
+        completedAt: DateTime.formatIso(run.completedAt ?? run.startedAt ?? run.requestedAt),
+      },
+    ];
+  });
+  const orderedTurnDiffSummaries = [...turnDiffSummaries, ...recordedTurns].sort((left, right) => {
     if (left.checkpointTurnCount !== right.checkpointTurnCount) {
       return right.checkpointTurnCount - left.checkpointTurnCount;
     }
     return right.completedAt.localeCompare(left.completedAt);
   });
   const latestTurn = orderedTurnDiffSummaries[0];
-  const hasRepositoryChanges = turnDiffSummaries.some(
-    (summary) => summary.repositories !== undefined,
-  );
-  // A plain folder holding tracked repositories has no branch or working tree of its own; every
-  // way into the panel lands on its latest turn.
-  const turnDiffsOnly = !isGitRepo && hasRepositoryChanges;
+  // Recorded turns are conversation history, even when this connection cannot inspect the checkout.
+  const turnDiffsOnly = (!canReadFiles && !fileAccess.isPending) || !isGitRepo;
   const diffSelection: DiffPanelSelection =
     turnDiffsOnly &&
     latestTurn !== undefined &&
@@ -427,7 +452,7 @@ export default function DiffPanel({
           toTurnCount: selectedCheckpointTurnCount,
         }
       : null;
-  const activeCheckpointDiff = useCheckpointDiff(
+  const checkpointQuery = useCheckpointDiff(
     {
       environmentId: activeThread?.environmentId ?? null,
       threadId: activeThreadId,
@@ -436,8 +461,20 @@ export default function DiffPanel({
       ignoreWhitespace: diffIgnoreWhitespace,
       cacheScope: selectedTurn ? `turn:${selectedTurn.runId}` : null,
     },
-    { enabled: (isGitRepo || hasRepositoryChanges) && selectedTurn !== undefined },
+    { enabled: selectedTurn !== undefined },
   );
+  const mismatchedRun =
+    selectedTurn &&
+    checkpointQuery.data &&
+    !checkpointRuns.has(selectedTurn.runId) &&
+    checkpointQuery.data.iceRunId !== selectedTurn.runId;
+  const activeCheckpointDiff = mismatchedRun
+    ? {
+        ...checkpointQuery,
+        data: null,
+        error: gt("The selected turn changed. Refresh the thread."),
+      }
+    : checkpointQuery;
   const branchDiffPreviewInput =
     canReadFiles && isGitSelection && activeThread && gitCwd
       ? {
@@ -456,7 +493,8 @@ export default function DiffPanel({
             : {}),
         }
       : undefined;
-  const canRefreshGitDiff = isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
+  const canRefreshGitDiff =
+    canReadFiles && isGitRepo && isGitSelection && activeThread != null && gitCwd != null;
   // Read under the workspace mutation id, so each mutation refetches the diff; the panel stays
   // mounted while hidden, so a mutation made then is already reflected when it shows.
   const branchDiffPreviewAtom =
@@ -483,19 +521,27 @@ export default function DiffPanel({
       : null,
     messages,
   );
-  const branchCommits = openCommitMenu ?? branchCommitsQuery.data;
+  const commitScope = JSON.stringify([
+    activeThread?.environmentId,
+    activeThreadId,
+    gitCwd,
+    rememberedBaseRef,
+  ]);
+  const branchCommits =
+    openCommitMenu?.scope === commitScope ? openCommitMenu.data : branchCommitsQuery.data;
   const activeThreadRefreshKey = routeThreadRef
     ? `${routeThreadRef.environmentId}:${routeThreadRef.threadId}`
     : null;
 
   const selectedGitSource = branchDiffPreview.data?.sources.find(
     (source) =>
+      (selectedCommitSha === null || source.id === selectedCommitSha) &&
       source.kind ===
-      (selectedGitScope === "unstaged"
-        ? "working-tree"
-        : selectedGitScope === "commit"
-          ? "commit"
-          : "branch-range"),
+        (selectedGitScope === "unstaged"
+          ? "working-tree"
+          : selectedGitScope === "commit"
+            ? "commit"
+            : "branch-range"),
   );
   const comparisonHeadRef =
     selectedGitSource?.headRef ??
@@ -507,7 +553,8 @@ export default function DiffPanel({
     gt("Automatic", { $context: "compare against the default base ref" });
   const selectedCommitSubject =
     selectedCommitSha !== null && selectedGitSource?.headRef === selectedCommitSha
-      ? selectedGitSource.commitSubject
+      ? (selectedGitSource.commitSubject ??
+        branchCommits?.commits.find((commit) => commit.sha === selectedCommitSha)?.subject)
       : undefined;
   const selectedGitScopeLabel =
     selectedCommitSha !== null
@@ -639,7 +686,12 @@ export default function DiffPanel({
         )
       : null;
   const currentLoadDiffFiles =
-    isGitSelection && activeThread && preview && selectedGitSource && canReadFiles
+    isGitSelection &&
+    activeThread &&
+    preview &&
+    selectedGitSource &&
+    canReadFiles &&
+    reviewEnvironment.supportsDiffFileContents
       ? createGitDiffFileContentsLoader(getDiffFileContents, {
           environmentId: activeThread.environmentId,
           cwd: preview.cwd,
@@ -798,6 +850,14 @@ export default function DiffPanel({
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
   const fileTreeEntries = diffFileTreeEntries(renderableFiles.filter(isFileShown));
   const codeViewReveal = useCodeViewFileReveal();
+  const searchViewer = useRef<AnnotatableCodeViewHandle | null>(null);
+  const [searchScope, setSearchScope] = useState<string | null>(null);
+  const searching = visible && searchScope === codeViewMountKey;
+  const loadSearchBatch = useStableCallback(loadNextFiles);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- search requests deferred patches outside the viewport as each batch settles
+  useEffect(() => {
+    if (searching && remainingFileCount > 0) loadSearchBatch();
+  }, [searching, remainingFileCount, loadSearchBatch]);
   // Lazy files that sat above the saved position load again only when asked for.
   const codeViewScroll = useCodeViewScrollRestore(
     collapseScopeKey,
@@ -805,6 +865,7 @@ export default function DiffPanel({
     remainingFileCount > 0 ? loadNextFiles : null,
   );
   const attachCodeView = useStableCallback((handle: AnnotatableCodeViewHandle | null) => {
+    searchViewer.current = handle;
     codeViewScroll.attach(handle);
     codeViewReveal.attach(handle);
   });
@@ -863,6 +924,7 @@ export default function DiffPanel({
     };
   };
   const openDiffFile = (filePath: string) => {
+    if (!canReadFiles) return;
     const repositoryFile = repositoryFileTarget(filePath);
     openDiffFilePrimaryAction({
       // The file viewer reads below the thread's folder; a repository outside it opens in the editor.
@@ -1074,7 +1136,11 @@ export default function DiffPanel({
             {turnDiffsOnly ? null : (
               <DropdownMenuSub
                 onOpenChange={(open) => {
-                  setOpenCommitMenu(open ? (branchCommitsQuery.data ?? null) : null);
+                  setOpenCommitMenu(
+                    open && branchCommitsQuery.data
+                      ? { scope: commitScope, data: branchCommitsQuery.data }
+                      : null,
+                  );
                   if (!open) return;
                   // The menu keeps the list it opened with; the refreshed one shows next time.
                   branchCommitsQuery.refresh();
@@ -1412,6 +1478,24 @@ export default function DiffPanel({
             />
           </span>
         ) : null}
+        {codeViewFiles.length > 0 && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt("Find in diff")}
+                  onClick={() => searchViewer.current?.openSearch({ scope: "all", mode: "find" })}
+                />
+              }
+            >
+              <SearchIcon className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup side="top">{gt("Find in diff")}</TooltipPopup>
+          </Tooltip>
+        )}
         {canRefreshGitDiff && (
           <Tooltip>
             <TooltipTrigger
@@ -1580,7 +1664,7 @@ export default function DiffPanel({
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Select a thread to inspect turn diffs.</T>
         </div>
-      ) : !isGitRepo && !hasRepositoryChanges && !toolCallSelection ? (
+      ) : !isGitRepo && latestTurn === undefined && !toolCallSelection ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Turn diffs are unavailable because this project is not a git repository.</T>
         </div>
@@ -1599,6 +1683,14 @@ export default function DiffPanel({
       ) : (
         <>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            {searching && remainingFileCount > 0 && (
+              <p
+                role="status"
+                className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground"
+              >
+                {gt("Loading diff…")}
+              </p>
+            )}
             {preview?.incomplete && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
                 {selectedPatchError
@@ -1686,6 +1778,7 @@ export default function DiffPanel({
                     else if (action?.type === "toggle") toggleDiffFileCollapsed(action.fileKey);
                   }}
                   onContextMenuCapture={(event) => {
+                    if (!canReadFiles) return;
                     const composedPath = event.nativeEvent.composedPath?.() ?? [];
                     const title = composedPath.find(
                       (node): node is HTMLElement =>
@@ -1780,6 +1873,8 @@ export default function DiffPanel({
                       preferredHighlighter: PREFERRED_HIGHLIGHTER,
                       themeType: resolvedTheme as DiffThemeType,
                       stickyHeaders: true,
+                      onSearchStateChange: (state) =>
+                        setSearchScope(state?.text ? codeViewMountKey : null),
                       onPostRender: flushCodeView,
                       ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
                     }}

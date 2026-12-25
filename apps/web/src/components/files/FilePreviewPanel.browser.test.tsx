@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { isMacPlatform } from "~/lib/utils";
 import {
   createWorkspaceFocusController,
@@ -267,6 +268,78 @@ function deepActiveElement() {
 }
 
 describe("source file focus", () => {
+  it.each([true, false])(
+    "captures a multi-line comment before further edits (writable: %s)",
+    async (writable) => {
+      using _settings = setup();
+      if (!writable) state.revision = undefined;
+      const style = document.createElement("style");
+      style.textContent = appCss;
+      document.head.append(style);
+      using _style = { [Symbol.dispose]: () => style.remove() };
+      const store = useComposerDraftStore.getState();
+      using _draft = { [Symbol.dispose]: () => store.clearComposerContent(threadRef) };
+      const contents = "first\nsecond\nthird\n";
+      state.file = {
+        relativePath: "sample.txt",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      const view = (id: number) => (
+        <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
+          {filePreview("sample.txt", null, { line: 1, column: 1, id })}
+        </div>
+      );
+      await using screen = await render(view(1));
+      if (writable) {
+        await vi.waitFor(() => expect(deepActiveElement()?.matches("[data-content]")).toBe(true));
+      }
+      await vi.waitFor(() =>
+        expect(
+          screen.container
+            .querySelector("diffs-container")
+            ?.shadowRoot?.querySelector('[data-column-number="2"]'),
+        ).toBeTruthy(),
+      );
+      const root = screen.container.querySelector("diffs-container")!.shadowRoot!;
+      const frame = window.frameElement?.getBoundingClientRect();
+      for (const [type, line] of [
+        ["mousePressed", 1],
+        ["mouseMoved", 2],
+        ["mouseReleased", 2],
+      ] as const) {
+        const rect = root.querySelector(`[data-column-number="${line}"]`)!.getBoundingClientRect();
+        await cdp().send("Input.dispatchMouseEvent", {
+          type,
+          x: rect.right - 6 + (frame?.left ?? 0),
+          y: rect.top + rect.height / 2 + (frame?.top ?? 0),
+          button: "left",
+          buttons: type === "mouseReleased" ? 0 : 1,
+          clickCount: 1,
+        });
+      }
+      const editor = screen.getByRole("textbox", { name: "Comment on lines L1 to L2" });
+      await editor.fill("check this");
+      await screen.getByRole("button", { name: "Comment", exact: true }).click();
+      const comments = () => store.getComposerDraft(threadRef)?.reviewComments;
+      expect(comments()).toMatchObject([
+        { text: "check this", rangeLabel: "L1 to L2", diff: "first\nsecond" },
+      ]);
+      if (!writable) {
+        expect(root.querySelector('[contenteditable="true"]')).toBeNull();
+        expect(state.writeFile).not.toHaveBeenCalled();
+        return;
+      }
+      await screen.rerender(view(2));
+      await userEvent.keyboard("X");
+      await vi.waitFor(() => expect(root.textContent).toContain("Xfirst"));
+      expect(comments()).toMatchObject([
+        { text: "check this", rangeLabel: "L1 to L2", diff: "first\nsecond" },
+      ]);
+    },
+  );
+
   it("shows line numbers, moves the caret on repeat links and saves the full draft with Ctrl+S", async () => {
     using _settings = setup();
     const style = document.createElement("style");
@@ -571,8 +644,9 @@ describe("source file scroll", () => {
       const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number) =>
         cdp().send("Input.dispatchMouseEvent", {
           type,
-          x: x + (frame?.left ?? 0),
-          y: y + (frame?.top ?? 0),
+          // Chromium can hit different carets on press and drag at fractional glyph boundaries.
+          x: Math.round(x + (frame?.left ?? 0)),
+          y: Math.round(y + (frame?.top ?? 0)),
           button: "left",
           buttons: type === "mouseReleased" ? 0 : 1,
           clickCount: 1,
@@ -585,17 +659,24 @@ describe("source file scroll", () => {
       );
       await mouse("mousePressed", startX, startRect.top + 5);
       await anchored;
-      await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
-      await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
-      await vi.waitFor(() => {
-        const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
-        if (direction === "down") {
-          expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
-        } else {
-          expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
-        }
-      });
-      await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
+      try {
+        const anchor = document
+          .getSelection()!
+          .getComposedRanges({ shadowRoots: [shadowRoot()!] })[0]!;
+        expect(startRow!.contains(anchor.startContainer)).toBe(true);
+        await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
+        await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
+        await vi.waitFor(() => {
+          const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
+          if (direction === "down") {
+            expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
+          } else {
+            expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
+          }
+        });
+      } finally {
+        await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
+      }
 
       const overlayRanges = shadowRoot()!.querySelectorAll("[data-selection-range]");
       expect(overlayRanges.length).toBeGreaterThan(0);
@@ -614,6 +695,7 @@ describe("source file scroll", () => {
       const copied = clipboardData.getData("text/plain");
       expect(copied).toContain(`line ${startLine} `);
       expect(copied).toContain(`line ${expectedIncludedLine} markdown content`);
+      expect(contents).toContain(copied);
     },
   );
 
@@ -718,6 +800,58 @@ describe("rendered Markdown task saves", () => {
     await userEvent.click(discard);
     await expect.element(screen.getByRole("checkbox")).not.toBeChecked();
     expect(state.writeFile).toHaveBeenCalledOnce();
+  });
+
+  it("compares a preserved draft and requires review again if the disk changes before replacement", async () => {
+    using _settings = setup();
+    using _confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    using copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const draft = "- [x] Keep the rest of this file\n";
+    state.writeFile.mockImplementationOnce(async () => {
+      state.revision = "disk-b";
+      state.file = { ...state.file!, contents: "second version\n" };
+      return AsyncResult.failure(Cause.die("File changed on disk"));
+    });
+    await using screen = await render(markdownPreview(false));
+    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(screen.getByRole("button", { name: "Save file" }));
+    const compare = screen.getByRole("button", { name: "Compare with disk" });
+    await userEvent.click(compare);
+    const disk = screen.getByRole("region", { name: "On disk" });
+    await expect.element(disk.getByText("second version")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Copy draft" }));
+    expect(copy).toHaveBeenCalledWith(draft);
+
+    state.revision = "disk-c";
+    state.file = { ...state.file!, contents: "third version\n" };
+    const replace = screen.getByRole("button", { name: "Replace disk version" });
+    await userEvent.click(replace);
+    await expect.element(compare).toBeVisible();
+    await expect
+      .element(
+        screen
+          .getByRole("alert")
+          .getByText("Review the latest version before saving. Your draft is kept.", {
+            exact: true,
+          }),
+      )
+      .toBeVisible();
+    expect(state.writeFile).toHaveBeenCalledTimes(1);
+    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeDisabled();
+    await userEvent.click(compare);
+    await expect.element(disk.getByText("third version")).toBeVisible();
+    await userEvent.click(replace);
+    expect(state.writeFile).toHaveBeenCalledTimes(2);
+    expect(state.writeFile).toHaveBeenLastCalledWith({
+      environmentId,
+      input: {
+        projectId: "project",
+        threadId: "thread",
+        path: "tasks.md",
+        expectedRevision: "disk-c",
+        text: draft,
+      },
+    });
   });
 
   it("keeps edits made during a save and uses the acknowledged revision on the next save", async () => {

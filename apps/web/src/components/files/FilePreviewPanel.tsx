@@ -4,6 +4,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Spinner } from "~/components/ui/spinner";
+import { Button } from "~/components/ui/button";
 import {
   type AssetResource,
   AuthPreviewOperateScope,
@@ -121,7 +122,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
 } from "./fileSurfaceChrome";
-import SourceFilePreview from "./ReadOnlySourcePreview";
+import SourceFilePreview, { useReadOnlySourceSelection } from "./ReadOnlySourcePreview";
 import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
@@ -896,7 +897,8 @@ function useEditableAfterHighlight(file: FileContents) {
   return { ready, onPostRender };
 }
 
-interface EditableFileSurfaceProps {
+interface AnnotatableFileSurfaceProps {
+  readOnly: boolean;
   environmentId: EnvironmentId;
   projectId?: ProjectId | undefined;
   cwd: string;
@@ -918,7 +920,8 @@ interface FileSelectionOverride {
   range: SelectedLineRange | null;
 }
 
-function EditableFileSurface({
+function AnnotatableFileSurface({
+  readOnly,
   environmentId,
   projectId,
   cwd,
@@ -933,7 +936,7 @@ function EditableFileSurface({
   onPostRender,
   onChange,
   onEditorChange,
-}: EditableFileSurfaceProps) {
+}: AnnotatableFileSurfaceProps) {
   const messages = useMessages();
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
@@ -951,6 +954,7 @@ function EditableFileSurface({
     setSelectionOverride({ revealRequestId, range });
   };
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const selection = useReadOnlySourceSelection(surfaceRef, readOnly ? contents : null);
   const selectionFrameRef = useRef<number | null>(null);
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
   const [externalFile, setExternalFile] = useState(() =>
@@ -996,22 +1000,6 @@ function EditableFileSurface({
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
     // The editor hands back the array it was given until an edit moves an annotation.
     setLineAnnotations((current) => (current === nextLineAnnotations ? current : remapped));
-    for (const annotation of remapped) {
-      for (const entry of annotation.metadata.entries) {
-        if (entry.kind !== "comment" || !promptCommentIds.has(entry.id)) continue;
-        addReviewComment(
-          composerDraftTarget,
-          buildFileReviewComment({
-            id: entry.id,
-            filePath: relativePath,
-            startLine: entry.startLine,
-            endLine: entry.endLine,
-            text: entry.text,
-            contents: file.contents,
-          }),
-        );
-      }
-    }
   };
 
   const removeAnnotationEntry = (entryId: string) => {
@@ -1030,19 +1018,8 @@ function EditableFileSurface({
     const entry = lineAnnotations
       .flatMap((annotation) => annotation.metadata.entries)
       .find((candidate) => candidate.id === entryId);
-    if (entry) {
-      addReviewComment(
-        composerDraftTarget,
-        buildFileReviewComment({
-          id: entry.id,
-          filePath: relativePath,
-          startLine: entry.startLine,
-          endLine: entry.endLine,
-          text,
-          contents,
-        }),
-      );
-    }
+    if (!entry?.snapshot) return;
+    addReviewComment(composerDraftTarget, { ...entry.snapshot, text: text.trim() });
     setLineAnnotations((current) =>
       current.map((annotation) => ({
         ...annotation,
@@ -1061,8 +1038,17 @@ function EditableFileSurface({
     editorRef.current?.setSelections([]);
     editorRef.current?.blur();
     const { startLine, endLine } = normalizeFileCommentRange(range);
+    const id = nextFileCommentId();
     const draftEntry: FileCommentAnnotationEntry = {
-      id: nextFileCommentId(),
+      id,
+      snapshot: buildFileReviewComment({
+        id,
+        filePath: relativePath,
+        startLine,
+        endLine,
+        text: "",
+        contents,
+      }),
       kind: "draft",
       startLine,
       endLine,
@@ -1117,6 +1103,8 @@ function EditableFileSurface({
   };
 
   const handlePostRender: FilePostRender = (fileContainer, instance, phase) => {
+    if (phase !== "unmount" && fileContainer.shadowRoot)
+      selection?.render(fileContainer.shadowRoot);
     onPostRender(fileContainer, instance, phase);
     onEditablePostRender(instance.file, phase);
 
@@ -1135,7 +1123,12 @@ function EditableFileSurface({
 
   return (
     <EditProvider createEditor={createFileEditor}>
-      <div ref={surfaceRef} data-workspace-file-editor className="flex min-h-0 flex-1">
+      <div
+        ref={surfaceRef}
+        data-workspace-file-editor={readOnly ? undefined : ""}
+        className="flex min-h-0 flex-1"
+        {...selection?.handlers}
+      >
         <Virtualizer
           className="file-preview-virtualizer min-h-0 flex-1 overflow-auto"
           config={{
@@ -1145,9 +1138,8 @@ function EditableFileSurface({
         >
           <File<FileCommentAnnotationGroup>
             file={externalFile}
-            edit={editable}
-            editorOptions={editorOptions}
-            onEditChange={handleEditChange}
+            edit={!readOnly && editable}
+            {...(readOnly ? {} : { editorOptions, onEditChange: handleEditChange })}
             options={{
               disableFileHeader: true,
               enableGutterUtility: !hasOpenCommentForm,
@@ -1230,7 +1222,7 @@ function RenderedMarkdownSurface({
   workspaceMutationId,
   readOnly,
   onChange,
-}: Pick<EditableFileSurfaceProps, "cwd" | "relativePath" | "contents" | "onChange"> & {
+}: Pick<AnnotatableFileSurfaceProps, "cwd" | "relativePath" | "contents" | "onChange"> & {
   threadRef: ScopedThreadRef;
   readOnly: boolean;
   workspaceMutationId: string | null;
@@ -1423,11 +1415,13 @@ export default function FilePreviewPanel({
   const revealHandled =
     revealLine === null ||
     (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
-  const renderMarkdown = isMarkdown && renderMarkdownPreferred && revealHandled;
-  const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
+  const comparing = workspaceFile.comparisonText !== null;
+  const renderMarkdown = !comparing && isMarkdown && renderMarkdownPreferred && revealHandled;
+  const renderMermaid = !comparing && isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile =
     isPdf || (isHtml && renderBrowserFilePreferred && revealHandled && !workspaceFile.pending);
-  const renderTable = tableDelimiter !== null && renderTablePreferred && revealHandled;
+  const renderTable =
+    !comparing && tableDelimiter !== null && renderTablePreferred && revealHandled;
   const renderedMode = isMermaid
     ? ("mermaid" as const)
     : isMarkdown
@@ -1689,7 +1683,7 @@ export default function FilePreviewPanel({
             <FileSurfaceAction
               label={gt("Discard changes")}
               disabled={workspaceFile.saving}
-              onPress={workspaceFile.discard}
+              onPress={() => void workspaceFile.discard()}
             >
               <RotateCcwIcon className="size-3.5" />
             </FileSurfaceAction>
@@ -1710,7 +1704,7 @@ export default function FilePreviewPanel({
               )}
             </FileSurfaceAction>
           ) : null}
-          {canToggleRendered && renderedMode && !(isHtml && workspaceFile.pending) ? (
+          {!comparing && canToggleRendered && renderedMode && !(isHtml && workspaceFile.pending) ? (
             <FileSurfaceAction
               label={renderedToggleLabel(renderedMode, rendered, m)}
               pressed={rendered}
@@ -1758,7 +1752,7 @@ export default function FilePreviewPanel({
               <Globe2 className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
-          {!isHostFile && previewPath !== null ? (
+          {!comparing && !isHostFile && previewPath !== null ? (
             <FileSurfaceAction
               label={explorerOpen ? gt("Hide file explorer") : gt("Show file explorer")}
               pressed={explorerOpen}
@@ -1774,7 +1768,51 @@ export default function FilePreviewPanel({
           role="alert"
           className="shrink-0 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-2xs text-warning-foreground"
         >
-          {workspaceFile.saveError}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto">{workspaceFile.saveError}</span>
+            {workspaceFile.conflict && (
+              <>
+                {workspaceFile.canCompare && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={workspaceFile.saving}
+                    onClick={workspaceFile.toggleComparison}
+                  >
+                    {comparing ? gt("Hide comparison") : gt("Compare with disk")}
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    const draft = workspaceFile.getDraftText();
+                    if (draft !== null) copyToClipboard(draft, undefined);
+                  }}
+                >
+                  {isCopied ? gt("Copied") : gt("Copy draft")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={workspaceFile.saving}
+                  onClick={() => void workspaceFile.discard()}
+                >
+                  {gt("Reload from disk")}
+                </Button>
+                {comparing && canWriteFiles && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={workspaceFile.saving}
+                    onClick={() => void workspaceFile.replace()}
+                  >
+                    {gt("Replace disk version")}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       ) : null}
       {workspace &&
@@ -1806,10 +1844,17 @@ export default function FilePreviewPanel({
           )}
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className={cn("flex min-h-0 flex-1 overflow-hidden", comparing && "flex-col md:flex-row")}
+      >
         <div
           className={cn("min-w-0 flex-1 flex-col overflow-hidden", previewPath ? "flex" : "hidden")}
         >
+          {comparing && (
+            <div className="border-b bg-muted/40 px-3 py-1 text-xs font-medium">
+              {gt("Your draft")}
+            </div>
+          )}
           {mayOpenEditor ? (
             // Panel focus lands here and passes to the editor once it attaches. sr-only keeps the
             // 1px box workspace focus needs, and clips it so clicks in the file never reach it.
@@ -1973,7 +2018,7 @@ export default function FilePreviewPanel({
                 text={file.data.contents}
                 delimiter={tableDelimiter}
               />
-            ) : file.data.truncated || isHostFile || !canWriteFiles ? (
+            ) : file.data.truncated || !workspace ? (
               <SourceFilePreview
                 name={relativePath}
                 text={file.data.contents}
@@ -1983,8 +2028,9 @@ export default function FilePreviewPanel({
               />
             ) : (
               <DiffWorkerPoolProvider>
-                <EditableFileSurface
-                  key={`${relativePath}:${resolvedTheme}`}
+                <AnnotatableFileSurface
+                  key={`${relativePath}:${resolvedTheme}:${canWriteFiles}`}
+                  readOnly={!canWriteFiles}
                   environmentId={environmentId}
                   projectId={projectId}
                   cwd={cwd}
@@ -2004,7 +2050,21 @@ export default function FilePreviewPanel({
             )
           ) : null}
         </div>
-        {showExplorer ? (
+        {workspaceFile.comparisonText !== null && relativePath ? (
+          <section
+            aria-label={gt("On disk")}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l"
+          >
+            <div className="border-b bg-muted/40 px-3 py-1 text-xs font-medium">
+              {gt("On disk")}
+            </div>
+            <SourceFilePreview
+              name={relativePath}
+              text={workspaceFile.comparisonText}
+              wordWrap={wordWrap}
+            />
+          </section>
+        ) : showExplorer ? (
           <FileExplorerPane resizable={Boolean(previewPath)}>
             <div
               className="contents"
