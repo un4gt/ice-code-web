@@ -37,6 +37,13 @@ function createCitationRouter(initialEntry = "/environment-one/thread-one") {
 }
 
 describe("assistant citation navigation", () => {
+  it("opens long non-ASCII quotes with a full length comment", async () => {
+    const router = createCitationRouter();
+    const long = { ...citation, text: "文".repeat(8000), comment: "评".repeat(8000), end: 8012 };
+    await router.navigate(assistantCitationNavigation(long, null));
+    expect(assistantCitationFromLocation(router.state.location.href)).toEqual(long);
+  });
+
   it("preserves encoded quote whitespace through router navigation and reload", async () => {
     const router = createCitationRouter();
     await router.navigate(assistantCitationNavigation(citation, null));

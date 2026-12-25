@@ -831,16 +831,6 @@ function TerminalSessionViewport({
         };
       };
 
-      const addSelectionToChat = (clipboardText: string) => {
-        // Output keeps moving the selected rows while a menu is open, so take
-        // the line numbers now, and only if the same text is still selected.
-        const current = readSelectionAction();
-        if (current?.clipboardText !== clipboardText) return;
-        handleAddTerminalContext(current.selection);
-        terminalRef.current?.clearSelection();
-        terminalRef.current?.focus();
-      };
-
       const reportIfCurrent = (requestId: number, error: unknown, fallback: string) => {
         if (requestId !== selectionActionRequestIdRef.current) return;
         const activeTerminal = terminalRef.current;
@@ -922,7 +912,11 @@ function TerminalSessionViewport({
         switch (clicked) {
           case "add-to-chat":
             if (selectionAction && canAddSelectionToChat()) {
-              addSelectionToChat(selectionAction.clipboardText);
+              // Output can move or replace the selected rows while the menu is open.
+              handleAddTerminalContext(selectionAction.selection);
+              if (terminal.getSelection() === selectionAction.clipboardText)
+                terminal.clearSelection();
+              focusIfCurrent(requestId);
             }
             return;
           case "copy":

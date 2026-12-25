@@ -22,6 +22,9 @@ import { act, fakeTimers, render } from "../../test/render";
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 
 const fixture = vi.hoisted(() => ({
+  selection: { text: "", y: 0 },
+  addSelection: vi.fn(),
+  showMenu: vi.fn(),
   statusByThreadId: new Map<string, "starting" | "running" | "exited">(),
   pendingSurfaces: [] as Array<() => void>,
   typeIntoSurface: null as ((data: string) => void) | null,
@@ -52,6 +55,12 @@ const fixture = vi.hoisted(() => ({
 const fakeSurface: object = new Proxy(
   {
     input: document.createElement("textarea"),
+    hasSelection: () => Boolean(fixture.selection.text),
+    getSelection: () => fixture.selection.text,
+    getSelectionPosition: () => ({
+      start: { y: fixture.selection.y },
+      end: { y: fixture.selection.y + 1 },
+    }),
     write: (data: string) => fixture.messages.push(data),
     // The real surface re-reports its measured grid.
     resendSize: () => {
@@ -202,7 +211,9 @@ vi.mock("../state/projects", async () => {
 });
 vi.mock("../editorPreferences", () => ({ useOpenInPreferredEditor: () => () => {} }));
 vi.mock("./preview/openTerminalLinkInPreview", () => ({ openTerminalLinkInPreview: () => {} }));
-vi.mock("~/localApi", () => ({ readLocalApi: () => null }));
+vi.mock("~/localApi", () => ({
+  readLocalApi: () => ({ contextMenu: { show: fixture.showMenu } }),
+}));
 vi.mock("../hooks/useSettings", async () => {
   const { DEFAULT_CLIENT_SETTINGS } = await import("@t3tools/contracts/settings");
   return {
@@ -235,13 +246,16 @@ function Drawer(props: {
       onActiveTerminalChange={() => {}}
       onCloseTerminal={props.onCloseTerminal}
       onHeightChange={() => {}}
-      onAddTerminalContext={() => {}}
+      onAddTerminalContext={fixture.addSelection}
       keybindings={props.keybindings ?? []}
     />
   );
 }
 
 function setup(originalStatus: "starting" | "exited" = "exited") {
+  fixture.selection = { text: "", y: 0 };
+  fixture.showMenu.mockReset();
+  fixture.addSelection.mockReset();
   fixture.resetSessions();
   const original: ScopedThreadRef = {
     environmentId: EnvironmentId.make(`environment-a-${expect.getState().currentTestName}`),
@@ -269,6 +283,30 @@ function setup(originalStatus: "starting" | "exited" = "exited") {
   useTerminalUiStateStore.setState(useTerminalUiStateStore.getInitialState());
   return { original, other };
 }
+
+it("keeps the original terminal rows and output while the context menu is open", async () => {
+  const { other } = setup();
+  const menu = Promise.withResolvers<string>();
+  fixture.showMenu.mockReturnValue(menu.promise);
+  await using _screen = await render(<Drawer threadRef={other} onCloseTerminal={() => {}} />);
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  fixture.selection = { text: "cargo test\r\n2 passed", y: 11 };
+  fixture.surfaceOptions[0]!.onContextMenu?.(new MouseEvent("contextmenu"));
+  expect(fixture.showMenu).toHaveBeenCalledOnce();
+  fixture.selection = { text: "new output", y: 17 };
+  await act(async () => menu.resolve("add-to-chat"));
+  expect(fixture.addSelection).toHaveBeenCalledWith(
+    expect.objectContaining({
+      terminalId: "term-1",
+      terminalLabel: expect.any(String),
+      lineStart: 12,
+      lineEnd: 13,
+      text: "cargo test\n2 passed",
+    }),
+  );
+});
 
 it("drops input until the shell runs instead of failing a write for every key", async () => {
   const { original } = setup("starting");

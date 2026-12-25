@@ -111,4 +111,29 @@ it("keeps the draft when stashing while a pasted image is still compressing", as
   expect(usePromptStashStore.getState().entries).toEqual([]);
   expect(promptRef.current).toBe("Describe this screenshot");
   expect(countPreparingComposerImages(target)).toBe(1);
+  removePreparingComposerImages(target, new Set(["pasted"]));
+  await act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...mod, cancelable: true }));
+  });
+  expect(usePromptStashStore.getState().entries[0]).toMatchObject({
+    environmentId,
+    prompt: "Describe this screenshot",
+  });
+  expect(promptRef.current).toBe("");
+  const other = { ...input, environmentId: EnvironmentId.make("other"), prompt: "" };
+  await screen.rerender(<Harness input={other} />);
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...mod, cancelable: true }));
+  });
+  expect(promptRef.current).toBe("");
+  await screen.rerender(<Harness input={{ ...input, prompt: "" }} />);
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...mod, repeat: true }));
+  });
+  expect(promptRef.current).toBe("");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...mod, cancelable: true }));
+  });
+  expect(promptRef.current).toBe("Describe this screenshot");
+  expect(usePromptStashStore.getState().entries).toEqual([]);
 });

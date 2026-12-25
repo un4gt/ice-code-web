@@ -47,6 +47,11 @@ const legacyCitation: AssistantCitation = {
   suffix: " Next.",
 };
 
+it("keeps opaque source IDs when a path segment is a dot", () => {
+  const source = { ...citation, messageId: MessageId.make("..") };
+  expect(parseAssistantCitationHref(formatAssistantCitationHref(source))).toEqual(source);
+});
+
 function readProviderContext(expanded: string): unknown {
   return JSON.parse(
     expanded.slice(expanded.indexOf("[\n"), expanded.lastIndexOf("\n</assistant_citations>")),

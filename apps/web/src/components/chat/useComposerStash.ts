@@ -25,6 +25,7 @@ import {
   MAX_STASH_ENTRIES,
   type PromptStashEntry,
   partitionStashAttachments,
+  stashEnvironmentId,
   usePromptStashStore,
 } from "../../promptStashStore";
 import type { PendingUserInputProgress } from "../../pendingUserInput";
@@ -71,6 +72,7 @@ import { BackgroundThreadContext } from "./backgroundThread";
 import { isWorkspaceFileSaveShortcut } from "../../lib/editableFocus";
 import { isInSideChatPane } from "../../lib/sideChatPane";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 
 /**
  * The prompt stash: saving the draft aside, restoring or deleting an entry, the badge pulse,
@@ -158,7 +160,10 @@ export function useComposerStash(input: {
   const [stashPulseKey, setStashPulseKey] = useState(0);
   const stashInFlightRef = useRef<Set<string>>(new Set());
 
-  const stashQueue = usePromptStashStore((state) => state.entries);
+  const primaryId = usePrimaryEnvironmentId();
+  const inEnvironment = (entry: PromptStashEntry) =>
+    stashEnvironmentId(entry, primaryId) === environmentId;
+  const stashQueue = usePromptStashStore((state) => state.entries).filter(inEnvironment);
   const stashEntryToQueue = usePromptStashStore((state) => state.stashEntry);
   const takeStashEntry = usePromptStashStore((state) => state.takeEntry);
   const finalizeStashEntryImages = usePromptStashStore((state) => state.finalizeEntryImages);
@@ -185,6 +190,7 @@ export function useComposerStash(input: {
   });
 
   const restoreStashEntry = async (menuEntry: PromptStashEntry) => {
+    if (!inEnvironment(menuEntry) || menuEntry.pendingImageCount) return;
     const filesToVerify = menuEntry.files ?? [];
     if (filesToVerify.some((file) => file.environmentId !== environmentId)) {
       toastManager.add({
@@ -223,7 +229,7 @@ export function useComposerStash(input: {
       return;
     }
 
-    const { entry, durable } = takeStashEntry(menuEntry.id);
+    const { entry, durable } = takeStashEntry(menuEntry.id, inEnvironment);
     if (!entry) return;
     if (!durable) {
       toastManager.add({
@@ -279,10 +285,10 @@ export function useComposerStash(input: {
 
     let unrestoredFileNames: string[] = [];
     const expiredFileNames: string[] = [];
-    let restoredFileCount = 0;
     const stashedFiles = entry.files ?? [];
     if (stashedFiles.length > 0) {
-      const composerFilesNow = readAttachmentDraft().files;
+      const draft = getComposerDraft(composerDraftTarget);
+      const composerFilesNow = draft?.files ?? [];
       const existingFileIds = new Set(composerFilesNow.map((file) => file.id));
       const retainedUploadIds = new Set(
         composerFilesNow.flatMap((file) =>
@@ -348,7 +354,7 @@ export function useComposerStash(input: {
         appendedFiles.push(restored);
       }
       const capacity = remainingComposerAttachmentSlots(
-        readAttachmentDraft().images.length + composerFilesNow.length,
+        (draft?.images.length ?? 0) + composerFilesNow.length,
         pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
       );
       const filesToAppend = appendedFiles.slice(0, capacity);
@@ -386,20 +392,19 @@ export function useComposerStash(input: {
           setComposerTrigger(null);
           promptChanged = true;
         }
-        restoredFileCount = filesToAppend.length;
       }
     }
 
     let unrestoredImageNames: string[] = [];
     if (entry.attachments.length > 0) {
-      const attachmentDraft = readAttachmentDraft();
+      const attachmentDraft = getComposerDraft(composerDraftTarget) ?? { images: [], files: [] };
       const existingIds = new Set(attachmentDraft.images.map((image) => image.id));
       // Filter on the draft store's dedupe key here. Counting a duplicate
       // against capacity would burn a slot the store then refuses to fill,
       // pushing a genuinely unique image into the overflow list for nothing.
       const existingDedupKeys = new Set(attachmentDraft.images.map(composerImageDedupKey));
       const capacity = remainingComposerAttachmentSlots(
-        attachmentDraft.images.length + attachmentDraft.files.length + restoredFileCount,
+        attachmentDraft.images.length + attachmentDraft.files.length,
         pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
       );
       const pending = hydrateImagesFromPersisted(entry.attachments).filter(
@@ -479,7 +484,7 @@ export function useComposerStash(input: {
   const restoreStashEntryStable = useStableCallback(restoreStashEntry);
 
   const deleteStashEntry = (entry: PromptStashEntry) => {
-    const { entry: removed, durable } = takeStashEntry(entry.id);
+    const { entry: removed, durable } = takeStashEntry(entry.id, inEnvironment);
     if (!stashQueue.some((candidate) => candidate.id !== entry.id)) {
       setIsStashMenuOpen(false);
     }
@@ -516,6 +521,7 @@ export function useComposerStash(input: {
       });
       return;
     }
+    if (composerEditorRef.current?.commitCitationDraft() === false) return;
     const replyTo = getComposerDraft(composerDraftTarget)?.replyTo;
     const trimmedPrompt = promptRef.current.trim();
     // A trailing chip only parses with whitespace after it, so keep one space to restore it.
@@ -540,8 +546,8 @@ export function useComposerStash(input: {
         }),
       ),
     ];
-    if (prompt.length === 0 && images.length === 0 && files.length === 0) {
-      const entries = usePromptStashStore.getState().entries;
+    if (prompt.length === 0 && images.length === 0 && files.length === 0 && !replyTo) {
+      const entries = usePromptStashStore.getState().entries.filter(inEnvironment);
       const entry = entries.length === 1 ? entries[0] : undefined;
       if (entry && !entry.pendingImageCount) {
         await restoreStashEntry(entry);
@@ -593,7 +599,12 @@ export function useComposerStash(input: {
       .map((image) => `image:${image.id}`)
       .concat(files.map((file) => `file:${file.id}`))
       .join(",");
-    const snapshotKey = [String(composerDraftTarget), prompt, attachmentKey].join("\n");
+    const snapshotKey = [
+      environmentId,
+      composerTargetKey(composerDraftTarget),
+      prompt,
+      attachmentKey,
+    ].join("\n");
     if (stashInFlightRef.current.has(snapshotKey)) return;
     stashInFlightRef.current.add(snapshotKey);
 
@@ -604,17 +615,21 @@ export function useComposerStash(input: {
       // crash or closed tab mid-encode still leaves the prompt recoverable,
       // while clearing before the async image work means edits typed during
       // encoding are not wiped.
-      const { evicted, written, durable } = stashEntryToQueue({
-        id: entryId,
-        createdAt: new Date().toISOString(),
-        prompt,
-        attachments: [],
-        ...(stashedFiles.length > 0 ? { files: stashedFiles } : {}),
-        droppedImageNames: [],
-        unreadableImageNames: [],
-        pendingImageCount: images.length,
-        ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
-      });
+      const { evicted, written, durable } = stashEntryToQueue(
+        {
+          id: entryId,
+          environmentId,
+          createdAt: new Date().toISOString(),
+          prompt,
+          attachments: [],
+          ...(stashedFiles.length > 0 ? { files: stashedFiles } : {}),
+          droppedImageNames: [],
+          unreadableImageNames: [],
+          pendingImageCount: images.length,
+          ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
+        },
+        primaryId,
+      );
 
       // If it was rejected (quota) the store has already rolled itself back,
       // so leave the composer untouched rather than making it the second
@@ -776,7 +791,7 @@ export function useComposerStash(input: {
     // even when the composer is in a state that can't stash.
     event.preventDefault();
     event.stopPropagation();
-    if (isCommandPaletteOpen() || isRevertingCheckpoint()) return;
+    if (event.repeat || isCommandPaletteOpen() || isRevertingCheckpoint()) return;
     if (pendingUserInputs.length > 0) {
       setIsStashMenuOpen((open) => !open);
       return;

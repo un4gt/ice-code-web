@@ -22,6 +22,7 @@ import {
   type DraftId,
   composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
+  terminalContextDedupKey,
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { type PendingUserInput } from "../../session-logic";
@@ -370,6 +371,14 @@ export function useComposerContextImport(input: {
           const threadId = activeThread?.id ?? activeThreadId;
           if (!threadId) break;
           const imported = terminalContextDraftFromRecord(record, threadId);
+          const key = terminalContextDedupKey(imported);
+          const duplicate = getComposerDraft(composerDraftTarget)?.terminalContexts.find(
+            (candidate) => terminalContextDedupKey(candidate) === key,
+          );
+          if (duplicate) {
+            rewritten.set(record.contextId, terminalContextReference(duplicate).contextId);
+            break;
+          }
           const draft = conflicts ? { ...imported, id: randomUUID() } : imported;
           addComposerDraftTerminalContexts(composerDraftTarget, [draft], {
             appendReference: false,

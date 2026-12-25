@@ -611,6 +611,11 @@ describe("composerDraftStore terminal contexts", () => {
 
     const draft = draftFor(threadId, TEST_ENVIRONMENT_ID);
     expect(draft?.terminalContexts.map((context) => context.id)).toEqual(["ctx-1"]);
+    const updated = makeTerminalContext({ id: "ctx-3", text: "new output at the same rows" });
+    useComposerDraftStore.getState().addTerminalContexts(threadRef, [updated]);
+    expect(
+      draftFor(threadId, TEST_ENVIRONMENT_ID)?.terminalContexts.map((context) => context.text),
+    ).toEqual([first.text, updated.text]);
   });
 
   it("inserts terminal contexts at the requested inline prompt position", () => {

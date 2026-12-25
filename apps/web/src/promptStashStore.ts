@@ -1,4 +1,4 @@
-import { ComposerContextRecord, ForwardCompatibleArray } from "@t3tools/contracts";
+import { ComposerContextRecord, EnvironmentId, ForwardCompatibleArray } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -18,6 +18,7 @@ export const MAX_STASH_ENTRY_ATTACHMENT_CHARS = 2_700_000;
 
 const StashEntrySchema = Schema.Struct({
   id: Schema.String,
+  environmentId: Schema.optionalKey(EnvironmentId),
   createdAt: Schema.String,
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
@@ -28,6 +29,11 @@ const StashEntrySchema = Schema.Struct({
   records: Schema.optionalKey(ForwardCompatibleArray(ComposerContextRecord)),
 });
 export type PromptStashEntry = typeof StashEntrySchema.Type;
+
+// Older entries only recorded the environment on uploaded files.
+export function stashEnvironmentId(entry: PromptStashEntry, primaryId: EnvironmentId | null) {
+  return entry.environmentId ?? entry.files?.[0]?.environmentId ?? primaryId;
+}
 
 const PersistedPromptStashState = Schema.Struct({
   entries: Schema.Array(StashEntrySchema),
@@ -152,7 +158,10 @@ function latestEntries(memory: ReadonlyArray<PromptStashEntry>): ReadonlyArray<P
 
 interface PromptStashStoreState {
   entries: ReadonlyArray<PromptStashEntry>;
-  stashEntry: (entry: PromptStashEntry) => {
+  stashEntry: (
+    entry: PromptStashEntry,
+    primaryId?: EnvironmentId | null,
+  ) => {
     evicted: PromptStashEntry | null;
     /** False when the write failed outright (e.g. quota); nothing was kept. */
     written: boolean;
@@ -160,7 +169,10 @@ interface PromptStashStoreState {
     durable: boolean;
   };
   /** durable=false means removal was not persisted and reload would restore the entry. */
-  takeEntry: (entryId: string) => { entry: PromptStashEntry | null; durable: boolean };
+  takeEntry: (
+    entryId: string,
+    accept?: (entry: PromptStashEntry) => boolean,
+  ) => { entry: PromptStashEntry | null; durable: boolean };
   /** attached=false means the entry disappeared while encoding, so images could not be saved. */
   finalizeEntryImages: (
     entryId: string,
@@ -174,9 +186,14 @@ interface PromptStashStoreState {
 
 export const usePromptStashStore = create<PromptStashStoreState>()((set, get) => ({
   entries: [],
-  stashEntry: (entry) => {
+  stashEntry: (entry, primaryId = null) => {
     const nextEntries = [entry, ...latestEntries(get().entries)];
-    const evicted = nextEntries.length > MAX_STASH_ENTRIES ? (nextEntries.pop() ?? null) : null;
+    const environmentId = stashEnvironmentId(entry, primaryId);
+    const scoped = nextEntries.filter(
+      (candidate) => stashEnvironmentId(candidate, primaryId) === environmentId,
+    );
+    const evicted = scoped.length > MAX_STASH_ENTRIES ? scoped.at(-1)! : null;
+    if (evicted) nextEntries.splice(nextEntries.indexOf(evicted), 1);
     const { written, durable } = persistEntries(nextEntries);
     // Failed writes must not duplicate the intact composer; eviction also commits only on success.
     if (!written) {
@@ -185,10 +202,10 @@ export const usePromptStashStore = create<PromptStashStoreState>()((set, get) =>
     set(() => ({ entries: nextEntries }));
     return { evicted, written: true, durable };
   },
-  takeEntry: (entryId) => {
+  takeEntry: (entryId, accept) => {
     const entries = latestEntries(get().entries);
     const entry = entries.find((candidate) => candidate.id === entryId) ?? null;
-    if (!entry) return { entry: null, durable: true };
+    if (!entry || (accept && !accept(entry))) return { entry: null, durable: true };
     const nextEntries = entries.filter((candidate) => candidate.id !== entryId);
     const { durable } = persistEntries(nextEntries);
     unpersistedFinalizedEntryIds.delete(entryId);

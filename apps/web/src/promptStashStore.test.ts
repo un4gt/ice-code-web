@@ -115,6 +115,17 @@ describe("promptStashStore", () => {
     expect(usePromptStashStore.getState().takeEntry("citation-stash").entry).toBeNull();
   });
 
+  it("evicts only within the originating environment after storage round trips", () => {
+    const store = usePromptStashStore.getState();
+    const remote = { ...makeEntry({ id: "remote" }), environmentId: EnvironmentId.make("remote") };
+    store.stashEntry(remote);
+    for (let index = 0; index < MAX_STASH_ENTRIES; index += 1) {
+      expect(store.stashEntry(makeEntry({ id: `local-${index}` })).evicted).toBeNull();
+    }
+    expect(store.stashEntry(makeEntry({ id: "overflow" })).evicted?.id).toBe("local-0");
+    expect(store.takeEntry("remote").entry).toEqual(remote);
+  });
+
   it("evicts the oldest entry past the cap and returns it", () => {
     const store = usePromptStashStore.getState();
     for (let index = 0; index < MAX_STASH_ENTRIES; index += 1) {

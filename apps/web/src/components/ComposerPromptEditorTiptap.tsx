@@ -161,6 +161,7 @@ export interface ComposerPromptEditorHandle {
   readSelectionRange: () => { start: number; end: number };
   captureAttachmentInsertion: () => ComposerAttachmentInsertion | undefined;
   requestCitationComment: (request: ComposerCitationCommentRequest) => void;
+  commitCitationDraft: () => boolean;
   readSnapshot: () => {
     value: string;
     cursor: number;
@@ -970,6 +971,33 @@ function createComposerExtensions(richText: boolean) {
 const RICH_TEXT_EXTENSIONS = createComposerExtensions(true);
 const PLAIN_TEXT_EXTENSIONS = createComposerExtensions(false);
 
+function applyCitationDraft(current: TiptapEditor, draft: { key: string; comment: string }) {
+  const [target] = findChildren(
+    current.state.doc,
+    (node) => node.type.name === "composer-citation" && node.attrs.citeKey === draft.key,
+  );
+  if (!target) return "keep-open";
+  const { node, pos } = target;
+  const citation = node.attrs.citation as AssistantCitation;
+  const dismissal = resolveAssistantCitationCommentDismissal({
+    reason: "none",
+    draft: draft.comment,
+    savedComment: citation.comment,
+  });
+  if (dismissal.kind !== "commit") return dismissal.kind;
+  const next = withAssistantCitationComment(citation, dismissal.comment);
+  current.view.dispatch(
+    current.state.tr
+      .setNodeMarkup(pos, undefined, {
+        ...node.attrs,
+        citation: next,
+        source: serializeAssistantCitation(next),
+      })
+      .setMeta("addToHistory", false),
+  );
+  return "commit";
+}
+
 function ComposerPromptEditorTiptapInner(
   props: ComposerPromptEditorProps & {
     initialExpandedCursor: number;
@@ -1635,29 +1663,7 @@ function ComposerPromptEditorTiptapInner(
     const draft = citationDraftRef.current;
     citationDraftRef.current = null;
     if (!draft || !onCitationDraftSave) return;
-    const [target] = findChildren(
-      current.state.doc,
-      (node) => node.type.name === "composer-citation" && node.attrs.citeKey === draft.key,
-    );
-    if (!target) return;
-    const { node, pos } = target;
-    const citation = node.attrs.citation as AssistantCitation;
-    const dismissal = resolveAssistantCitationCommentDismissal({
-      reason: "none",
-      draft: draft.comment,
-      savedComment: citation.comment,
-    });
-    if (dismissal.kind !== "commit") return;
-    const next = withAssistantCitationComment(citation, dismissal.comment);
-    current.view.dispatch(
-      current.state.tr
-        .setNodeMarkup(pos, undefined, {
-          ...node.attrs,
-          citation: next,
-          source: serializeAssistantCitation(next),
-        })
-        .setMeta("addToHistory", false),
-    );
+    if (applyCitationDraft(current, draft) !== "commit") return;
     onCitationDraftSave(replacedValue, serializeEditorDoc(current.state.doc).value);
   });
 
@@ -1835,6 +1841,14 @@ function ComposerPromptEditorTiptapInner(
       },
       captureAttachmentInsertion: () =>
         editor ? captureComposerAttachmentInsertion(editor) : undefined,
+      commitCitationDraft: () => {
+        const draft = citationDraftRef.current;
+        if (!draft) return true;
+        if (!editor || applyCitationDraft(editor, draft) === "keep-open") return false;
+        citationDraftRef.current = null;
+        setOpenCitation(null);
+        return true;
+      },
       requestCitationComment: (request) => {
         citationRequestRef.current = request;
         if (!editor) return;

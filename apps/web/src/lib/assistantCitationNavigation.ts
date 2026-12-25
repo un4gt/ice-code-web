@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { useRouter, type AnyRouter } from "@tanstack/react-router";
 import {
+  MAX_CITATION_HREF_LENGTH,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
 } from "@t3tools/shared/assistantCitations";
@@ -26,6 +27,8 @@ declare module "@tanstack/react-router" {
 }
 
 const CITATION_HASH_PREFIX = "assistant-citation=";
+const MAX_CITATION_HASH_LENGTH =
+  CITATION_HASH_PREFIX.length + 4 * Math.ceil(MAX_CITATION_HREF_LENGTH / 3);
 
 /** Base64url keeps router hash normalization from decoding quote whitespace or source IDs. */
 function assistantCitationHash(citation: AssistantCitation) {
@@ -36,7 +39,7 @@ export function assistantCitationFromLocation(href: string) {
   const hashIndex = href.indexOf("#");
   if (hashIndex === -1) return null;
   const hash = href.slice(hashIndex + 1);
-  if (!hash.startsWith(CITATION_HASH_PREFIX) || hash.length > 140_000) return null;
+  if (!hash.startsWith(CITATION_HASH_PREFIX) || hash.length > MAX_CITATION_HASH_LENGTH) return null;
   try {
     return pipe(
       hash.slice(CITATION_HASH_PREFIX.length),
