@@ -59,6 +59,7 @@ const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
 export interface TerminalLaunchContext {
+  environmentId: EnvironmentId;
   threadId: ThreadId;
   cwd: string;
   worktreePath: string | null;
@@ -243,6 +244,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     const targetWorktreePath = options?.worktreePath ?? activeThread.worktreePath ?? null;
 
     setTerminalUiLaunchContext({
+      environmentId,
       threadId: activeThreadId,
       cwd: targetCwd,
       worktreePath: targetWorktreePath,
@@ -282,6 +284,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     }
 
     const writeResult = await terminalActions.writeToTerminal(
+      activeThreadRef,
       targetTerminalId,
       options?.shellHistory === "preserve"
         ? `${script.command}\r`

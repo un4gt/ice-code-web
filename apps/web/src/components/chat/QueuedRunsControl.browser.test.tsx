@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   MessageId,
   OrchestrationV2DispatchCommandError,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -89,7 +90,7 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
 import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
-import { QueuedRunsControl } from "./QueuedRunsControl";
+import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 
@@ -240,6 +241,22 @@ it("previews assistant quotes as readable text and preserves the citation when e
   );
 });
 
+it("does not send an older version of the first row via the steer shortcut while editing it", async () => {
+  setup();
+  const id = RunId.make("run:editing");
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      { run: { id, userMessageId: "message:editing" }, text: "before edit", attachments: [] },
+    ],
+  };
+  const ref = { current: null as QueuedRunsControlHandle | null };
+  await using screen = await renderQueue({ ref, editingRunId: id });
+  await expect.element(screen.getByRole("button", { name: "Send now" })).not.toBeInTheDocument();
+  expect(ref.current?.steerNext(false)).toBe(false);
+});
+
 it("shows who sent a queued message and folds automation and agent prompts", async () => {
   setup();
   const message = (id: string, fields: Record<string, unknown>) => ({
@@ -317,7 +334,7 @@ it("shows who sent a queued message and folds automation and agent prompts", asy
   await page.getByRole("button", { name: "Open thread" }).nth(1).click({ force: true });
   expect(onOpenThread).toHaveBeenLastCalledWith("thread:linked-lead", "environment:linked");
 
-  await expect.element(page.getByText("Sent by T3 Code")).toBeVisible();
+  await expect.element(page.getByText("Sent by Ice Code")).toBeVisible();
   await expect.element(page.getByText("Continue where you left off.")).toBeVisible();
 });
 

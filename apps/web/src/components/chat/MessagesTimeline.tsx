@@ -291,9 +291,11 @@ interface MessagesTimelineProps {
     readonly open?: () => void;
   } | null;
   workflowOpening?: WorkflowOpening | null;
+  canForkInWorktree?: boolean;
   onForkFromRun?: (input: {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
+    readonly worktree?: boolean;
   }) => Promise<void>;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
@@ -397,6 +399,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   turnItemSource,
   parentThreadLink = null,
   workflowOpening = null,
+  canForkInWorktree = false,
   onForkFromRun,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
@@ -1142,6 +1145,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     renderHtmlRender,
     turnItemSource,
     workflowOpening,
+    canForkInWorktree,
     onForkFromRun,
     onToggleTurnFold,
     onToggleAttemptFold,

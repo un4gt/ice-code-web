@@ -8,7 +8,10 @@ import {
 } from "@t3tools/client-runtime/queued-run-edit";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  deriveThreadQueueWorkflowState,
+  resolveActiveThreadRun,
+} from "@t3tools/client-runtime/state/thread-workflows";
 import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type ChatAttachment,
@@ -52,7 +55,6 @@ import {
   collectInlineContextIds,
   removeInlineContextReference,
 } from "../../lib/composerContextReferences";
-import { readFileAsDataUrl } from "../../lib/imageCompression";
 import type { TerminalContextDraft } from "../../lib/terminalContext";
 import type { ComposerSubmissionIntent } from "../../composer-logic";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
@@ -118,11 +120,13 @@ async function submitQueuedRunEdit(input: {
   const { environmentId, draftTarget, editing, content } = input;
   const editText = content.prompt.trim();
   const newAttachments = [...content.images, ...content.files];
-  const uploadFiles = async (files: ReadonlyArray<ComposerFileAttachment>) => {
+  const uploadAttachments = async (
+    attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
+  ) => {
     const validateFiles = () => {
       const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId) ?? null;
       const reason = fileAttachmentCapabilityBlockReason({
-        files,
+        files: content.files,
         attachmentUploadsCapabilityKnown: config !== null,
         supportsAttachmentUploads: config !== null,
         maxFileAttachmentBytes:
@@ -131,21 +135,19 @@ async function submitQueuedRunEdit(input: {
       if (reason !== null) throw new Error(reason);
     };
     validateFiles();
-    for (const file of files) startAttachmentUpload({ environmentId, image: file, draftTarget });
-    await awaitAttachmentUploads(files.map((file) => file.id));
-    await refreshExpiredAttachmentUploads({ environmentId, images: files, draftTarget });
+    for (const image of attachments) startAttachmentUpload({ environmentId, image, draftTarget });
+    await awaitAttachmentUploads(attachments.map((attachment) => attachment.id));
+    await refreshExpiredAttachmentUploads({ environmentId, images: attachments, draftTarget });
     validateFiles();
-    const uploaded = getUploadedAttachments({ environmentId, images: files });
+    const uploaded = getUploadedAttachments({ environmentId, images: attachments });
     if (uploaded === null) throw new Error(m(msg("Retry or remove failed uploads before saving.")));
     return uploaded;
   };
   try {
     const uploads = await prepareQueuedEditAttachments({
       existingAttachments: editing.existingAttachments,
-      images: content.images,
-      files: content.files,
-      readImage: readFileAsDataUrl,
-      uploadFiles,
+      newAttachments,
+      uploadAttachments,
     });
     if (input.draftChanged())
       return m(msg("Draft changed while preparing this message. Review it and save again."));
@@ -207,6 +209,7 @@ function useEditQueuedRunCommand() {
 export function useQueuedRunEdit(input: {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
+  readonly currentRouteThreadKeyRef: RefObject<string | null>;
   readonly threadDraftTarget: ComposerThreadTarget;
   readonly activeThreadId: ThreadId | null;
   readonly serverProjection: ThreadStructure | null;
@@ -216,6 +219,7 @@ export function useQueuedRunEdit(input: {
   const {
     environmentId,
     routeThreadRef,
+    currentRouteThreadKeyRef,
     threadDraftTarget,
     activeThreadId,
     serverProjection,
@@ -268,7 +272,9 @@ export function useQueuedRunEdit(input: {
           }));
 
   const focusComposerSoon = () => {
-    window.requestAnimationFrame(() => composerRef.current?.focusAtEnd());
+    window.requestAnimationFrame(() => {
+      if (currentRouteThreadKeyRef.current === editKey) composerRef.current?.focusAtEnd();
+    });
   };
   const clearEditDraft = (runId: RunId) => {
     const target = queuedRunEditDraftId(routeThreadRef, runId);
@@ -409,7 +415,7 @@ export function useQueuedRunEdit(input: {
   });
 
   // The same move as the queued row's "Send now" while a turn runs.
-  const steerSavedRun = async (edited: EditingQueuedRun) => {
+  const steerSavedRun = async (edited: EditingQueuedRun, targetRunId: RunId) => {
     const projection = appAtomRegistry.get(
       environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edited.threadId }),
     )?.projection;
@@ -418,7 +424,7 @@ export function useQueuedRunEdit(input: {
     const queued = workflow.queuedRuns.find(({ run }) => run.id === edited.runId);
     if (
       queued === undefined ||
-      workflow.activeRun === null ||
+      workflow.activeRun?.id !== targetRunId ||
       !workflow.canPromoteToSteer ||
       (queued.run.freshContext === true && !workflow.promoteSkipsCompaction)
     ) {
@@ -429,7 +435,7 @@ export function useQueuedRunEdit(input: {
       input: {
         threadId: edited.threadId,
         queuedRunId: edited.runId,
-        targetRunId: workflow.activeRun.id,
+        targetRunId,
       },
     });
   };
@@ -442,7 +448,7 @@ export function useQueuedRunEdit(input: {
       readonly submissionIntent: ComposerSubmissionIntent;
     },
   ) => {
-    if (editing === null || isSaving) return;
+    if (editing === null || isSaving || queuedRunEdits.get(editKey) !== editing) return;
     const newAttachments = [...content.images, ...content.files];
     if (
       editing.existingAttachments.length + newAttachments.length >
@@ -465,6 +471,13 @@ export function useQueuedRunEdit(input: {
     ) {
       return;
     }
+    // A new run may take over while the attachments upload or the save is in flight.
+    const steerTarget =
+      submission?.submissionIntent === "alternate" &&
+      submission.dispatchMode === "steer" &&
+      serverProjection
+        ? resolveActiveThreadRun(serverProjection)?.id
+        : undefined;
     // The save's result decides the edit's fate, even if the run starts meanwhile.
     const finishSave = queuedRunEdits.startSave(editKey);
     if (finishSave === null) return;
@@ -515,15 +528,13 @@ export function useQueuedRunEdit(input: {
     if (error !== null) return;
     if (changedAfterSave) return;
     releaseDraftAttachments(newAttachments);
-    promptRef.current = "";
     clearEditDraft(editing.runId);
-    composerRef.current?.resetCursorState();
-    focusComposerSoon();
-    // A plain submit means "Update queued message"; only the opposite-action shortcut or
-    // modifier-click asks to steer, as it does for a new follow-up.
-    if (submission?.submissionIntent === "alternate" && submission.dispatchMode === "steer") {
-      await steerSavedRun(editing);
+    if (currentRouteThreadKeyRef.current === editKey) {
+      promptRef.current = "";
+      composerRef.current?.resetCursorState();
+      focusComposerSoon();
     }
+    if (steerTarget !== undefined) await steerSavedRun(editing, steerTarget);
   };
 
   return {

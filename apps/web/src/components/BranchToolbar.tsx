@@ -92,6 +92,8 @@ interface BranchToolbarProps {
   layout?: "composer" | "panel";
   panelSection?: "all" | "workspace" | "branch";
   forceNewWorktree?: boolean;
+  canCreateWorktree?: boolean;
+  canReuseWorktree?: boolean;
   ref?: Ref<BranchToolbarHandle>;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -629,6 +631,8 @@ export const BranchToolbar = memo(function BranchToolbar({
   layout = "composer",
   panelSection = "all",
   forceNewWorktree = false,
+  canCreateWorktree = false,
+  canReuseWorktree = false,
   ref,
   environmentId,
   threadId,
@@ -662,9 +666,11 @@ export const BranchToolbar = memo(function BranchToolbar({
   const activeProject = useProject(activeProjectRef);
   const activeWorktreePath = forceNewWorktree ? null : worktreePath;
   const effectiveEnvMode = forceNewWorktree ? "worktree" : envMode;
-  const envModeLocked = envLocked || (isServerThread && activeWorktreePath !== null);
+  const envModeLocked =
+    envLocked || isServerThread || (!canCreateWorktree && effectiveEnvMode !== "worktree");
 
-  const canUsePreviousWorktree = !isServerThread && !envModeLocked && !forceNewWorktree;
+  const canUsePreviousWorktree =
+    canReuseWorktree && !isServerThread && !envModeLocked && !forceNewWorktree;
   const projectRefsForWorktreeLookup = canUsePreviousWorktree ? [activeProjectRef] : [];
   const projectThreads = useThreadShellsForProjectRefs(projectRefsForWorktreeLookup);
   const previousWorktreeSeed = canUsePreviousWorktree
@@ -727,6 +733,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   const startsNewWorktree =
     showGitControls && effectiveEnvMode === "worktree" && activeWorktreePath === null;
   const offersRepositoryChoice =
+    forceNewWorktree &&
     startsNewWorktree &&
     !isServerThread &&
     !envModeLocked &&
@@ -861,7 +868,7 @@ export const BranchToolbar = memo(function BranchToolbar({
         />
       ) : null}
       {!showGitControls ? null : !showBranchControls ? (
-        startsNewWorktree ? (
+        offersRepositoryChoice ? (
           <span
             className="min-w-0 flex-initial truncate px-1.75 @xl/composer-surface:ml-auto"
             data-composer-context-control

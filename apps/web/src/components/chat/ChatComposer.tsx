@@ -362,7 +362,6 @@ export interface ChatComposerHandle {
     selectedProvider: ProviderDriverKind;
     selectedModel: string;
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
-    shownPendingApprovalIds: ReadonlyArray<RuntimeRequestId>;
   };
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
@@ -1256,8 +1255,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
-  // A send declines the approvals shown here to redirect the agent, so it steers the waiting
-  // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const runningProvider =
     activeThread?.runtime?.providerInstanceId ??
     activeThreadModelSelection?.instanceId ??
@@ -1269,13 +1266,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     providerStatuses.find((p) => p.instanceId === runningProvider)?.driver ?? selectedProvider;
   const supportsSteer = activeDriver !== "claudeAgent" && activeDriver !== "acpRegistry";
   const canSteer = threadCanSteer && supportsSteer;
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : !supportsSteer && providerDefault !== "restart"
+  // Restart would end the approval, even if the typing guard has not shown it yet.
+  const preferredFollowUp = providerDefault ?? settings.followUpBehavior;
+  const followUpBehavior =
+    (preferredFollowUp === "restart" && pendingApprovals.length > 0) ||
+    (preferredFollowUp === "steer" && !supportsSteer)
       ? "queue"
-      : (providerDefault ?? settings.followUpBehavior);
+      : preferredFollowUp;
   const composerSuggestionsVisible = composerMenuOpen;
   const composerSuggestionListVisible = composerSuggestionsVisible && composerMenuItems.length > 0;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
@@ -3498,9 +3495,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       getSendContext: () => ({
         answeringPendingUserInput: activePendingProgress !== null,
-        shownPendingApprovalIds: pendingApprovals
-          .map((approval) => approval.requestId)
-          .filter((requestId) => !heldRequestIds.has(requestId)),
         prompt: promptRef.current,
         images: composerImagesRef.current,
         files: composerFilesRef.current,
@@ -3549,8 +3543,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       isEditingQueuedMessage,
       composerCursor,
       activePendingProgress,
-      pendingApprovals,
-      heldRequestIds,
       composerTerminalContexts,
       insertComposerDraftTerminalContext,
       setComposerDraftReplyTo,
@@ -3964,23 +3956,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     onPaste={onComposerPasteStable}
                     placeholder={
-                      isComposerApprovalState
-                        ? activePendingApproval?.supportsFeedback
-                          ? gt("Send feedback to decline this request")
-                          : gt("Send a message to decline and redirect the agent")
-                        : activePendingProgress
-                          ? isChoiceOnlyPendingQuestion
-                            ? gt("Choose an option above")
-                            : activePendingProgress.activeQuestion?.options.length === 0
-                              ? gt("Type your answer")
-                              : gt(
-                                  "Type your own answer, or leave this blank to use the selected option",
-                                )
-                          : projectSelectionRequired
-                            ? gt("Choose a project above to start a thread")
-                            : showProviderUnavailable
-                              ? gt("Enable a provider in Settings to send a message")
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                      activePendingProgress
+                        ? isChoiceOnlyPendingQuestion
+                          ? gt("Choose an option above")
+                          : activePendingProgress.activeQuestion?.options.length === 0
+                            ? gt("Type your answer")
+                            : gt(
+                                "Type your own answer, or leave this blank to use the selected option",
+                              )
+                        : projectSelectionRequired
+                          ? gt("Choose a project above to start a thread")
+                          : showProviderUnavailable
+                            ? gt("Enable a provider in Settings to send a message")
+                            : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

@@ -437,6 +437,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const handleStopBackgroundWork = async () => {
     if (
       isStoppingBackgroundWork ||
+      runIsLive ||
+      !activeLatestRun ||
       !activeThread ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     )
@@ -449,7 +451,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     setBackgroundWorkStops((current) => ({ ...current, [request.threadKey]: request }));
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: { threadId: activeThread.id, runId: activeLatestRun.runId },
     });
     setBackgroundWorkStops((current) =>
       current[request.threadKey] !== request
@@ -658,7 +660,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           tasks: activeBackgroundTasks,
           turnItems,
           // Interrupt stops the active run first, not this work; the composer owns that Stop.
-          stopDisabled: runIsLive || !canOperateThread || isStoppingBackgroundWork,
+          stopDisabled:
+            runIsLive || !activeLatestRun || !canOperateThread || isStoppingBackgroundWork,
           stopping: isStoppingBackgroundWork,
           onStop: handleStopBackgroundWorkStable,
           onOpenThread: onOpenRelatedThreadStable,

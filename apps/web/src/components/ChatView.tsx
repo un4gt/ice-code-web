@@ -70,8 +70,10 @@ import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+  AuthFilesystemReadScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   type AssistantCitation,
   type ResponseContextRecord,
   type ChatFileAttachment,
@@ -376,7 +378,6 @@ import {
   resolveFileAttachmentUrl,
   resolveComposerProviderSelection,
   resolveThreadMetadataUpdateForNextTurn,
-  resolveSendEnvMode,
   startNewThreadForProject,
   codexArtifactTemplatePromptToAppend,
   shouldRefocusComposerOnWindowFocus,
@@ -470,7 +471,9 @@ export default function ChatView(props: ChatViewProps) {
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const canReadTerminal = useEnvironmentScope(environmentId, AuthTerminalReadScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -546,6 +549,7 @@ export default function ChatView(props: ChatViewProps) {
   const queuedRunEdit = useQueuedRunEdit({
     environmentId,
     routeThreadRef,
+    currentRouteThreadKeyRef,
     threadDraftTarget: baseComposerDraftTarget,
     activeThreadId: serverThread !== null || draftThread !== null ? threadId : null,
     serverProjection,
@@ -1344,12 +1348,12 @@ export default function ChatView(props: ChatViewProps) {
   const modelPickerLockedProvider = supportsProviderSwitchingViaHandoff ? null : lockedProvider;
   const pullRequestsCapabilityKnown = serverConfig !== null;
   const supportsPullRequests = serverConfig !== null;
-  const attachmentEnvironmentConfig = environmentById.get(environmentId)?.serverConfig ?? null;
-  const attachmentUploadsCapabilityKnown = attachmentEnvironmentConfig !== null;
-  const supportsQuestionAttachments = attachmentEnvironmentConfig !== null;
-  const supportsAttachmentUploads = attachmentEnvironmentConfig !== null;
-  const advertisedFileAttachmentBytes =
-    attachmentEnvironmentConfig?.environment.capabilities.fileAttachments?.maxUploadBytes ?? null;
+  const environmentConfig = environmentById.get(environmentId)?.serverConfig ?? null;
+  const capabilities = environmentConfig?.environment.capabilities;
+  const attachmentUploadsCapabilityKnown = environmentConfig !== null;
+  const supportsQuestionAttachments = environmentConfig !== null;
+  const supportsAttachmentUploads = environmentConfig !== null;
+  const advertisedFileAttachmentBytes = capabilities?.fileAttachments?.maxUploadBytes ?? null;
   const maxFileAttachmentBytes =
     advertisedFileAttachmentBytes === null
       ? null
@@ -1720,7 +1724,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const gitStatusCwd = activeThread?.worktreePath ?? gitCwd;
   const gitStatusAtom =
-    gitStatusCwd === null
+    !canReadFiles || gitStatusCwd === null
       ? null
       : vcsEnvironment.status({
           environmentId,
@@ -1835,7 +1839,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
   const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
   const activeTerminalLaunchContext =
-    terminalUiLaunchContext?.threadId === activeThreadId ? terminalUiLaunchContext : null;
+    terminalUiLaunchContext?.environmentId === environmentId &&
+    terminalUiLaunchContext.threadId === activeThreadId
+      ? terminalUiLaunchContext
+      : null;
   const liveIsGitRepo = gitStatusQuery.data?.isRepo;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records live git repo status in the session cache read while the status query is unavailable
   useEffect(() => {
@@ -1843,12 +1850,29 @@ export default function ChatView(props: ChatViewProps) {
       rememberCheckoutIsRepo(environmentId, gitStatusCwd, liveIsGitRepo);
     }
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
-  const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true;
-  // A plain folder holding tracked repositories has turn diffs without being a Git repository.
+  const knownGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
+  const isGitRepo = knownGitRepo ?? true;
+  const canCreateWorktree =
+    capabilities?.worktreeLaunch === true &&
+    canOperateThread &&
+    canWriteSourceControl &&
+    knownGitRepo === true &&
+    !activeProjectIsScratch &&
+    !activeEnvironmentUnavailable &&
+    !activeProject?.trackedFolders?.length;
+  const canForkResponse =
+    capabilities?.threadFork === true &&
+    canOperateThread &&
+    !activeEnvironmentUnavailable &&
+    !isProviderSubagent &&
+    !embedded &&
+    isServerThread;
+  // Recorded turn diffs remain readable after a checkout is removed.
   const diffAvailable =
     isGitRepo ||
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
-    turnDiffSummaries.some((summary) => summary.repositories !== undefined);
+    turnDiffSummaries.length > 0 ||
+    serverProjection?.runs.some((run) => run.iceDiffTurnCount !== undefined) === true;
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
@@ -1881,7 +1905,7 @@ export default function ChatView(props: ChatViewProps) {
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
-      isGitRepo,
+      isGitRepo: isGitRepo || (isLocalDraftThread && draftThread?.envMode === "worktree"),
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
   const terminalShortcutLabelOptions = {
@@ -1941,17 +1965,21 @@ export default function ChatView(props: ChatViewProps) {
 
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
     useComposerFocus(composerRef);
+  const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   const canInterruptRunningThread =
-    canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
+    canOperateThread &&
+    activeRunningTurnId !== null &&
+    deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
   const onInterrupt = async () => {
     if (
       !activeThread ||
+      activeRunningTurnId === null ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: { threadId: activeThread.id, runId: activeRunningTurnId },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -2119,7 +2147,6 @@ export default function ChatView(props: ChatViewProps) {
         visiblePullRequests.map((link) => [link.host, link.repository, link.number]).sort(),
       )
     : linkedThreadPullRequestKey;
-  const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
@@ -2356,11 +2383,8 @@ export default function ChatView(props: ChatViewProps) {
       : false;
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject);
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
-  const sendEnvMode = resolveSendEnvMode({
-    requestedEnvMode: envMode,
-    isGitRepo,
-    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-  });
+  // A draft keeps its explicit destination even if a reconnect changes the available modes.
+  const sendEnvMode = envMode;
   // Only a new thread's draft holds a choice; anything else leaves it to the server's default.
   const worktreeRepositories = resolveWorktreeRepositorySelection({
     choices: worktreeRepositoryChoices.choices,
@@ -2873,7 +2897,8 @@ export default function ChatView(props: ChatViewProps) {
 
   if (
     terminalUiLaunchContext !== null &&
-    (terminalUiLaunchContext.threadId !== activeThreadId ||
+    (terminalUiLaunchContext.environmentId !== environmentId ||
+      terminalUiLaunchContext.threadId !== activeThreadId ||
       !terminalUiState.terminalOpen ||
       (activeProjectCwd !== null &&
         projectScriptCwd({
@@ -3137,6 +3162,7 @@ export default function ChatView(props: ChatViewProps) {
     phase,
     runtimeMode,
     sendEnvMode,
+    canCreateWorktree,
     worktreeRepositories,
     startFromOrigin,
     localCheckoutBranchMismatch,
@@ -3169,11 +3195,8 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing,
     refreshBeforeSend,
     readPendingEnvironmentChange,
-    pendingApprovals,
-    respondingRequestIds,
     activePendingUserInput,
     onAdvanceActivePendingUserInput,
-    onRespondToApproval: onRespondToApprovalStable,
     beginLocalDispatch,
     resetLocalDispatch,
     beginWorktreeSetup,
@@ -3478,7 +3501,9 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    terminalAvailable: activeProject !== null,
+    terminalAvailable:
+      activeProject !== null &&
+      (canReadTerminal || canOperateTerminal || terminalUiState.terminalOpen),
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
     threadPanelOpen,
@@ -3695,9 +3720,10 @@ export default function ChatView(props: ChatViewProps) {
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
-                  {...(embedded
-                    ? {}
-                    : { onOpenTurnDiff: onOpenTurnDiffStable, onForkFromRun: onForkFromRunStable })}
+                  {...(embedded ? {} : { onOpenTurnDiff: onOpenTurnDiffStable })}
+                  {...(canForkResponse
+                    ? { onForkFromRun: onForkFromRunStable, canForkInWorktree: canCreateWorktree }
+                    : {})}
                   onOpenThread={onOpenRelatedThreadStable}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
@@ -4000,6 +4026,7 @@ export default function ChatView(props: ChatViewProps) {
                             {showComposerContextStrip && (
                               <div className="pointer-events-auto">
                                 <BranchToolbar
+                                  canCreateWorktree={canCreateWorktree}
                                   forceNewWorktree={multipleModelSelections !== null}
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}
@@ -4008,7 +4035,7 @@ export default function ChatView(props: ChatViewProps) {
                                   worktreePath={activeThread.worktreePath}
                                   isServerThread={isServerThread}
                                   showGitControls={
-                                    isGitRepo || worktreeRepositoryChoices.tracksGitRepositories
+                                    isGitRepo || (isLocalDraftThread && envMode === "worktree")
                                   }
                                   showBranchControls={isGitRepo}
                                   {...(routeKind === "draft" && draftId ? { draftId } : {})}
@@ -4100,6 +4127,7 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 <ThreadDetailsPanel
+                  canCreateWorktree={canCreateWorktree}
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
                   forceNewWorktree={multipleModelSelections !== null}

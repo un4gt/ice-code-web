@@ -54,6 +54,7 @@ interface ThreadDetailsPanelProps extends Pick<
   "anchor" | "handle"
 > {
   forceNewWorktree?: boolean;
+  canCreateWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
   projectId: ProjectId;
@@ -128,6 +129,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     project !== null &&
     !isScratchProject(project, serverConfig.scratchWorkspaceRoot);
   const branchToolbarProps = {
+    canCreateWorktree: props.canCreateWorktree ?? false,
     showGitControls: folderIsRepo,
     environmentId: props.environmentId,
     threadId: props.threadId,

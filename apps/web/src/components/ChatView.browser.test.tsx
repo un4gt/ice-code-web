@@ -1,11 +1,16 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
+import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  ComposerContextId,
   EnvironmentId,
   IssueTrackerKind,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderSessionId,
   RunId,
   ThreadId,
+  TurnItemId,
   WS_METHODS,
   type IssueDetail,
   type IssueRef,
@@ -19,6 +24,7 @@ import {
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
@@ -26,6 +32,7 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import "~/components/DiffPanel";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -33,6 +40,7 @@ import stylesheet from "~/index.css?inline";
 import { environmentContextRecord } from "~/lib/composerContextRecords";
 import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { usePromptStashStore } from "~/promptStashStore";
+import { buildDiffReviewComment, buildFileReviewComment } from "~/reviewCommentContext";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -45,12 +53,15 @@ import {
   assistantItem,
   dispatchedCommands,
   emitThreadEvent,
+  emitThreadShell,
+  emitVcsStatus,
   hasPendingAssetUrl,
   installFakeEnvironment,
   rejectPendingCommand,
   threadWithHistory,
   threadWithQuestion,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { act, fakeTimers, render } from "../../test/render";
 
@@ -63,9 +74,9 @@ const PNG = Uint8Array.from(
 
 /** Accepts every attachment upload without sending its bytes, until disposed. */
 function acceptAttachmentUploads(): Disposable {
-  const mint = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
-    Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
-  );
+  const response = vi
+    .spyOn(XMLHttpRequest.prototype, "responseText", "get")
+    .mockReturnValue(JSON.stringify({ id: "upload-1" }));
   // Sending verifies each ready upload still exists on the server.
   const verify = answerRpc(WS_METHODS.assetsCreateUrl, () =>
     Effect.succeed({ relativeUrl: "/upload-1", expiresAt: 0 }),
@@ -80,7 +91,7 @@ function acceptAttachmentUploads(): Disposable {
     [Symbol.dispose]: () => {
       send.mockRestore();
       status.mockRestore();
-      mint[Symbol.dispose]();
+      response.mockRestore();
       verify[Symbol.dispose]();
     },
   };
@@ -132,6 +143,243 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
+
+async function renderActiveThread(thread: FakeThread) {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  return render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+}
+
+it("stops the displayed run even when a later projection has a replacement", async () => {
+  const thread = threadWithHistory("stop-target", 1);
+  const run = { ...thread.runs[0]!, status: "running" as const, completedAt: null };
+  using _environment = installFakeEnvironment([{ ...thread, runs: [run] }], {
+    acceptCommands: true,
+  });
+  using _projection = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+    Effect.succeed({ runs: [{ ...run, id: RunId.make("replacement") }] }),
+  );
+  await using screen = await renderActiveThread(thread);
+  await screen.getByRole("button", { name: "Stop generation" }).click();
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter(
+        (command) => command.type === "run.interrupt" || command.type === "thread.stop",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        type: "run.interrupt",
+        threadId: thread.id,
+        runId: run.id,
+        holdQueue: true,
+      }),
+    ]),
+  );
+});
+
+it.each([
+  { status: "running", supportsFeedback: false, preference: undefined },
+  { status: "running", supportsFeedback: true, preference: undefined },
+  { status: "waiting", supportsFeedback: false, preference: undefined },
+  { status: "waiting", supportsFeedback: true, preference: undefined },
+  { status: "running", supportsFeedback: false, preference: "restart" },
+  { status: "running", supportsFeedback: false, preference: "queue" },
+] as const)(
+  "a follow-up leaves approvals pending ($status, feedback $supportsFeedback, preference $preference)",
+  async ({ status, supportsFeedback, preference }) => {
+    const thread = threadWithQuestion(
+      `approval-${status}-${supportsFeedback}-${preference}`,
+      "Permission",
+    );
+    const request = thread.runtimeRequests![0]!;
+    const item = thread.items.at(-1);
+    if (item?.type !== "user_input_request") throw new Error("Expected a pending request");
+    const approval = {
+      ...item,
+      type: "approval_request" as const,
+      status: "waiting" as const,
+      requestId: request.id,
+      requestKind: "command" as const,
+      prompt: "review changes",
+    };
+    using _environment = installFakeEnvironment(
+      [
+        {
+          ...thread,
+          runs: [{ ...thread.runs[0]!, status, completedAt: null }],
+          items: [...thread.items.slice(0, -1), approval],
+          runtimeRequests: [
+            {
+              ...request,
+              kind: "command",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("session"),
+                supportsFeedback,
+              },
+            },
+          ],
+        },
+      ],
+      {
+        acceptCommands: true,
+        settings: preference
+          ? {
+              providerModelPreferences: {
+                [thread.runs[0]!.providerInstanceId]: {
+                  followUp: preference,
+                  hiddenModels: [],
+                  modelOrder: [],
+                },
+              },
+            }
+          : {},
+      },
+    );
+    await using screen = await renderActiveThread(thread);
+    const group = screen.getByRole("group", { name: "Command approval" });
+    await expect.element(group).toBeVisible();
+    await expect
+      .element(screen.getByText(/Send (feedback to decline|a message to decline)/))
+      .not.toBeInTheDocument();
+    await screen.getByRole("textbox", { name: `Message ${thread.title}`, exact: true }).click();
+    await insertText("Please check the tests");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((command) => command.type !== "thread.visit")).toEqual([
+        expect.objectContaining({
+          type: "message.dispatch",
+          text: "Please check the tests",
+          ...(preference
+            ? { dispatchMode: { type: "queue_after_active" } }
+            : { dispatchMode: { type: "start_immediately" }, deliveryIntent: "steer" }),
+        }),
+      ]),
+    );
+    expect(dispatchedCommands()).not.toContainEqual(
+      expect.objectContaining({ deliveryIntent: "restart" }),
+    );
+    await expect.element(group).toBeVisible();
+    await group.getByRole("button", { name: "Decline" }).click();
+    await vi.waitFor(() =>
+      expect(
+        dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
+      ).toEqual([expect.objectContaining({ requestId: request.id, decision: "decline" })]),
+    );
+  },
+);
+
+it("edits the latest queued draft with Alt+Up and removes only the chosen message", async () => {
+  const thread = threadWithHistory("queue-edit", 3);
+  const [active, first, last] = thread.runs;
+  const queued = [first!, last!].map((run) => ({
+    ...run,
+    status: "queued" as const,
+    startedAt: null,
+    completedAt: null,
+  }));
+  const context = {
+    version: 1,
+    records: [
+      {
+        version: 1,
+        kind: "terminal",
+        contextId: ComposerContextId.make("terminal_c3"),
+        label: "Terminal 1 lines 12-13",
+        terminalId: "default",
+        terminalLabel: "Terminal 1",
+        lineStart: 12,
+        lineEnd: 13,
+        text: "cargo test\n2 passed",
+      },
+    ],
+  } as const;
+  const reference = "[Terminal 1 lines 12-13](t3-context://v1/terminal/terminal_c3)";
+  const messages = queued.map((run) => ({
+    id: run.userMessageId,
+    threadId: thread.id,
+    runId: run.id,
+    nodeId: null,
+    streaming: false,
+    role: "user" as const,
+    text: `${reference} queued ${run.id}`,
+    context,
+    attachments: [],
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    createdAt: run.requestedAt,
+    updatedAt: run.requestedAt,
+  }));
+  using _environment = installFakeEnvironment(
+    [
+      {
+        ...thread,
+        items: thread.items.slice(0, 2),
+        runs: [{ ...active!, status: "running", completedAt: null }, ...queued],
+        messages,
+      },
+    ],
+    { acceptCommands: true, keybindings: [], maxUploadBytes: 16 * 1024 * 1024 },
+  );
+  await using screen = await renderActiveThread(thread);
+  using _uploads = acceptAttachmentUploads();
+  const editor = screen.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+  await expect.element(screen.getByRole("button", { name: "Edit queued message" })).toHaveLength(2);
+  await editor.click();
+  await insertText("original draft");
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(new File(["draft"], "original.pdf", { type: "application/pdf" }));
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  const readFile = () => useComposerDraftStore.getState().getComposerDraft(target)?.files[0];
+  await vi.waitFor(() =>
+    expect(readFile()).toMatchObject({ name: "original.pdf", uploadedAttachmentId: "upload-1" }),
+  );
+  const file = readFile()?.file;
+  expect(file).toBeInstanceOf(File);
+  await userEvent.keyboard("{Control>}{Home}{/Control}");
+  await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+  await expect.element(editor).toHaveTextContent(`Terminal 1 lines 12-13 queued ${last!.id}`);
+  expect(readFile()?.file).toBe(file);
+  await userEvent.keyboard("{End}");
+  await insertText(" revised");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(editor.element().textContent).toMatch(/^original draft\s*original\.pdf/),
+  );
+  await screen.getByRole("button", { name: "Remove queued message" }).first().click();
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().filter(
+        (command) => command.type.startsWith("queued-run.") || command.type === "message.dispatch",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        type: "queued-run.edit",
+        runId: last!.id,
+        text: `${reference} queued ${last!.id} revised`,
+        context,
+        attachments: [],
+      }),
+      expect.objectContaining({ type: "queued-run.cancel", runId: first!.id }),
+    ]),
+  );
+  expect(editor.element().textContent).toMatch(/^original draft\s*original\.pdf/);
+  expect(readFile()?.file).toBe(file);
+  expect(readFile()?.uploadedAttachmentId).toBe("upload-1");
+});
 
 it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
   const style = document.createElement("style");
@@ -265,6 +513,173 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       }),
     )
     .toBeVisible();
+});
+
+it("sends a restored citation, two line comments and a terminal snapshot together", async () => {
+  const history = threadWithHistory("quotes", 1);
+  const thread = {
+    ...history,
+    items: history.items.map((item) => ({ ...item, id: TurnItemId.make(`message:${item.id}`) })),
+  };
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  const drafts = useComposerDraftStore.getState();
+  const diff = buildDiffReviewComment({
+    id: "b2",
+    sectionId: "unstaged",
+    sectionTitle: "Uncommitted",
+    filePath: "src/api.ts",
+    fileDiff: parsePatchFiles(
+      "diff --git a/src/api.ts b/src/api.ts\n--- a/src/api.ts\n+++ b/src/api.ts\n@@ -7,0 +8,2 @@\n+const n = 1;\n+return n;\n",
+    )[0]!.files[0]!,
+    range: { start: 8, end: 9, side: "additions" },
+    text: "这两行需要测试",
+  });
+  if (!diff) throw new Error("Expected a selected hunk");
+  drafts.addReviewComment(
+    target,
+    buildFileReviewComment({
+      id: "a1",
+      filePath: "src/main.rs",
+      startLine: 3,
+      endLine: 4,
+      contents: "fn run() {\n\nlet a = read()?;\ncheck(a)?;\n}",
+      text: "这里能否改成返回错误？",
+    }),
+  );
+  drafts.addReviewComment(target, diff);
+  drafts.addTerminalContexts(target, [
+    {
+      id: "c3",
+      threadId: thread.id,
+      terminalId: "default",
+      terminalLabel: "Terminal 1",
+      lineStart: 12,
+      lineEnd: 13,
+      text: "cargo test\n2 passed",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  ]);
+  await using screen = await renderActiveThread(thread);
+  const source = screen.getByText("Answer 0 for quotes.", { exact: true });
+  await expect.element(source).toBeVisible();
+  await source.click();
+  const text = source.element().firstChild!;
+  window.getSelection()!.setBaseAndExtent(text, 0, text, 8);
+  await page.getByRole("button", { name: "Cite selection in composer" }).click();
+  await page.getByLabelText("Comment on selected text").fill("请核对来源");
+  const shortcut = () => userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
+  await shortcut();
+  await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
+  const stashed = usePromptStashStore.getState().entries[0]!;
+  expect(collectAssistantCitations(stashed.prompt)[0]?.citation.comment).toBe("请核对来源");
+  expect(drafts.getComposerDraft(target)?.reviewComments ?? []).toEqual([]);
+  await shortcut();
+  await vi.waitFor(() => expect(drafts.getComposerDraft(target)?.reviewComments).toHaveLength(2));
+  const link = screen.getByRole("link", { name: /View cited assistant text/ });
+  await expect.element(link).toBeVisible();
+  expect(link.element().getAttribute("href")).toContain(
+    `/${ENVIRONMENT_ID}/${thread.id}#assistant-citation=`,
+  );
+  await link.click();
+  await vi.waitFor(() => {
+    expect(
+      Array.from(CSS.highlights.values()).flatMap((highlight) => Array.from(highlight, String)),
+    ).toContain("Answer 0");
+  });
+  await screen.getByTestId("composer-editor").click();
+  await userEvent.keyboard("{Enter}");
+  const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  const sent = sends()[0]!;
+  expect(collectAssistantCitations(sent.text).map(({ citation }) => citation)).toMatchObject([
+    {
+      environmentId: ENVIRONMENT_ID,
+      threadId: thread.id,
+      messageId: "quotes-assistant-0",
+      text: "Answer 0",
+      comment: "请核对来源",
+    },
+  ]);
+  expect(sent.context?.records).toMatchObject([
+    {
+      kind: "terminal",
+      terminalId: "default",
+      terminalLabel: "Terminal 1",
+      lineStart: 12,
+      lineEnd: 13,
+      text: "cargo test\n2 passed",
+    },
+    {
+      kind: "review-comment",
+      filePath: "src/main.rs",
+      text: "这里能否改成返回错误？",
+      diff: "let a = read()?;\ncheck(a)?;",
+    },
+    {
+      kind: "review-comment",
+      filePath: "src/api.ts",
+      text: "这两行需要测试",
+      diff: "@@ -0,0 +8,2 @@\n+const n = 1;\n+return n;",
+    },
+  ]);
+  for (const record of sent.context!.records) {
+    expect(sent.text).toContain(`t3-context://v1/${record.kind}/${record.contextId}`);
+  }
+});
+
+it("chooses a file stash among several prompts and restores the other with its image", async () => {
+  const thread = threadWithHistory("stash-attachments", 1);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread], { maxUploadBytes: 16 * 1024 * 1024 });
+  await using screen = await renderActiveThread(thread);
+  using _uploads = acceptAttachmentUploads();
+  const editor = screen.getByTestId("composer-editor");
+  const shortcut = () => userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
+  const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+  const entries = () => usePromptStashStore.getState().entries;
+  const paste = async (text: string, file: File) => {
+    await editor.click();
+    await insertText(text);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(file);
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+  };
+  await paste("Read report", new File(["draft"], "report.pdf", { type: "application/pdf" }));
+  await vi.waitFor(() => expect(draft()?.files[0]?.uploadedAttachmentId).toBe("upload-1"));
+  await shortcut();
+  await vi.waitFor(() => expect(entries()[0]?.files?.[0]?.attachmentId).toBe("upload-1"));
+  await paste("Check image", new File([PNG], "shot.png", { type: "image/png" }));
+  await vi.waitFor(() => expect(draft()?.images[0]?.name).toBe("shot.png"));
+  await shortcut();
+  await vi.waitFor(() => expect(entries()[0]?.attachments[0]?.name).toBe("shot.png"));
+  await shortcut();
+  await expect
+    .element(page.getByRole("button", { name: /^Restore stashed prompt/ }))
+    .toHaveLength(2);
+  await page.getByRole("button", { name: /^Restore stashed prompt: Read report/ }).click();
+  await vi.waitFor(() =>
+    expect(draft()?.files[0]).toMatchObject({
+      name: "report.pdf",
+      uploadedAttachmentId: "upload-1",
+    }),
+  );
+  expect(draft()?.prompt).toContain("Read report");
+  expect(draft()?.images).toHaveLength(0);
+  await page.getByRole("button", { name: /^Stashed prompts/ }).click();
+  await page.getByRole("button", { name: /^Restore stashed prompt: Check image/ }).click();
+  await vi.waitFor(() => expect(draft()?.images[0]?.name).toBe("shot.png"));
+  expect(draft()?.prompt).toContain("Check image");
+  expect(draft()?.files[0]?.name).toBe("report.pdf");
+  expect(entries()).toHaveLength(0);
 });
 
 it("a machine chip stashed in one thread restores with its machine in another", async () => {
@@ -409,6 +824,179 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
+async function reportGitCheckout(isRepo = true) {
+  await act(() =>
+    emitVcsStatus({
+      _tag: "snapshot",
+      remote: null,
+      local: {
+        isRepo,
+        hasPrimaryRemote: false,
+        isDefaultRef: isRepo,
+        refName: isRepo ? "main" : null,
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+      },
+    }),
+  );
+}
+
+it("forks only a completed response, choosing the source checkout or an independent worktree", async () => {
+  const original = threadWithHistory("fork-source", 2);
+  const runId = RunId.make("e3fee765-fb14-4148-8622-0e7d0cddac4c");
+  const thread = {
+    ...original,
+    runs: [
+      { ...original.runs[0]!, id: runId },
+      { ...original.runs[1]!, status: "failed" as const },
+    ],
+    items: original.items.map((item) =>
+      item.runId === original.runs[0]!.id ? { ...item, runId } : item,
+    ),
+  };
+  using _environment = installFakeEnvironment([thread], {
+    holdCommand: (command) => command.type === "thread.fork",
+    acceptCommands: true,
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 1 for fork-source.")).toBeVisible();
+  await reportGitCheckout();
+  const fork = page.getByRole("button", { name: "Fork from this response" });
+  await expect.element(fork).toBeInTheDocument();
+  expect(fork.elements()).toHaveLength(1);
+  for (const label of ["Current checkout", "New worktree"]) {
+    await fork.click();
+    await page.getByRole("menuitem", { name: label }).click();
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
+        label === "New worktree" ? 2 : 1,
+      ),
+    );
+    const command = dispatchedCommands()
+      .filter((command) => command.type === "thread.fork")
+      .at(-1);
+    expect(command).toMatchObject({
+      sourceThreadId: thread.id,
+      targetThreadId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      sourcePoint: { type: "run", runId },
+    });
+    if (label === "New worktree")
+      expect(command?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "HEAD" });
+    else expect(command).not.toHaveProperty("workspaceStrategy");
+    await act(() => rejectPendingCommand("Fork denied"));
+    await expect.element(fork).toBeEnabled();
+  }
+  expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+});
+
+it.each(["stay", "leave"])(
+  "opens a late fork only while still on the source thread (%s)",
+  async (action) => {
+    const original = threadWithHistory("fork-" + action, 1);
+    const runId = RunId.make("2390b7cb-f01a-4a5a-a9b8-bf268109394d");
+    const thread = {
+      ...original,
+      runs: [{ ...original.runs[0]!, id: runId }],
+      items: original.items.map((item) => ({ ...item, runId })),
+    };
+    const other = threadWithHistory("other-" + action, 1);
+    using _environment = installFakeEnvironment([thread, other], { acceptCommands: true });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await page.viewport(1400, 900);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _screen = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await reportGitCheckout();
+    const fork = page.getByRole("button", { name: "Fork from this response" });
+    await expect.element(fork).toHaveAttribute("aria-haspopup", "menu");
+    await fork.click();
+    await page.getByRole("menuitem", { name: "New worktree" }).click();
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().some((command) => command.type === "thread.fork")).toBe(true),
+    );
+    const command = dispatchedCommands().find((command) => command.type === "thread.fork")!;
+    if (action === "leave") {
+      await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+      await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+    }
+    const target = threadWithHistory(command.targetThreadId, 1);
+    await act(() => emitThreadShell(target));
+    await expect.element(page.getByText(target.title, { exact: true }).first()).toBeVisible();
+    const expected = action === "leave" ? other : target;
+    await expect.element(page.getByText(`Answer 0 for ${expected.id}.`)).toBeVisible();
+    expect(router.latestLocation.pathname).toBe(`/${ENVIRONMENT_ID}/${expected.id}`);
+  },
+);
+
+it("starts a new worktree from the composer and keeps the draft on refusal without a root resend", async () => {
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const draftId = DraftId.make("draft-worktree");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-worktree"),
+      envMode: "local",
+      branch: "main",
+    });
+  using launch = holdRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await reportGitCheckout();
+  await page.getByRole("combobox", { name: "Workspace" }).click();
+  await page.getByRole("option", { name: "New worktree" }).click();
+  await editor.click();
+  await insertText("isolate this");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]).toMatchObject({
+    workspaceStrategy: { type: "worktree", baseRef: "main" },
+    initialMessage: { text: "isolate this" },
+  });
+  launch.release();
+  await expect.element(editor).toHaveTextContent("isolate this");
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.envMode).toBe("worktree");
+  await reportGitCheckout(false);
+  await editor.click();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText(/A new worktree is unavailable here/).first()).toBeVisible();
+  await expect.element(editor).toHaveTextContent("isolate this");
+  expect(launch.calls).toHaveLength(1);
+  expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+  await page.getByRole("combobox", { name: "Workspace" }).click();
+  await page.getByRole("option", { name: "Current checkout" }).click();
+  await editor.click();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(2));
+  expect(launch.calls[1]).toMatchObject({
+    workspaceStrategy: { type: "root" },
+    initialMessage: { text: "isolate this" },
+  });
+});
+
 it("a failed image-only first send of a new thread keeps the new draft", async () => {
   using _environment = installFakeEnvironment([]);
   __setClientSettingsForTests({
@@ -447,6 +1035,12 @@ it("a failed image-only first send of a new thread keeps the new draft", async (
   await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]).toMatchObject({
+    initialMessage: {
+      attachments: [{ id: "upload-1", type: "image" }],
+      context: { version: 1, records: [{ kind: "image", attachmentId: "upload-1" }] },
+    },
+  });
   await userEvent.keyboard("next draft");
   await expect.element(editor).toHaveTextContent("next draft");
   launch.release();
@@ -1043,5 +1637,57 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       "next draft",
       "/side what is this?",
     ]),
+  );
+});
+
+it("opens the recorded first Ice turn from the panel when the checkout has no Git repository", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const thread = {
+    ...threadWithHistory("history-without-checkout", 1),
+    olderSettled: true as const,
+    worktreePath: "/workspace/removed-checkout",
+  };
+  const run = { ...thread.runs[0]!, iceDiffTurnCount: 1 };
+  using _environment = installFakeEnvironment([{ ...thread, runs: [run] }]);
+  const getTurn = vi.fn(() =>
+    Effect.succeed({
+      threadId: thread.id,
+      fromTurnCount: 0,
+      toTurnCount: 1,
+      iceRunId: run.id,
+      diff: "diff --git a/ice.txt b/ice.txt\n--- a/ice.txt\n+++ b/ice.txt\n@@ -1 +1 @@\n-old\n+icehistory\n",
+    }),
+  );
+  using _turn = answerRpc(ORCHESTRATION_V2_WS_METHODS.getTurnDiff, getTurn);
+  using _status = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    Stream.make({
+      _tag: "snapshot",
+      remote: null,
+      local: {
+        isRepo: false,
+        hasPrimaryRemote: false,
+        isDefaultRef: false,
+        refName: null,
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+      },
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  await using screen = await renderActiveThread(thread);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await page.getByRole("button", { name: "Toggle right panel", exact: true }).click();
+  const diff = page.getByRole("button", { name: /^Diff/ });
+  await expect.element(diff).toBeEnabled();
+  await diff.click();
+  await expect.element(screen.getByText("Latest turn", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("ice.txt", { exact: true })).toBeVisible();
+  const expand = screen.getByRole("button", { name: "Expand ice.txt" });
+  if (expand.query()) await expand.click();
+  await expect.element(screen.getByText("icehistory", { exact: true })).toBeVisible();
+  expect(getTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ threadId: thread.id, fromTurnCount: 0, toTurnCount: 1 }),
   );
 });

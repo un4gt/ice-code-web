@@ -142,26 +142,14 @@ export function recoverQueuedMessageEdit(input: {
 
 export async function prepareQueuedEditAttachments(input: {
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
-  readonly images: ReadonlyArray<ComposerImageAttachment>;
-  readonly files: ReadonlyArray<ComposerFileAttachment>;
-  readonly uploadFiles: (
-    files: ReadonlyArray<ComposerFileAttachment>,
+  readonly newAttachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
+  readonly uploadAttachments: (
+    attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
   ) => Promise<ReadonlyArray<ChatAttachment>>;
-  readonly readImage: (file: File) => Promise<string>;
 }) {
-  const files = input.files.length === 0 ? [] : await input.uploadFiles(input.files);
-  if (files.length !== input.files.length)
+  const uploads =
+    input.newAttachments.length === 0 ? [] : await input.uploadAttachments(input.newAttachments);
+  if (uploads.length !== input.newAttachments.length)
     throw new Error(m(msg("Retry or remove failed uploads before saving.")));
-  const images = await Promise.all(
-    input.images.map(async (image) => ({
-      type: "image" as const,
-      id: image.id,
-      name: image.name,
-      mimeType: image.mimeType,
-      sizeBytes: image.sizeBytes,
-      dataUrl: await input.readImage(image.file),
-      ...(image.source ? { source: image.source } : {}),
-    })),
-  );
-  return [...input.existingAttachments, ...images, ...files];
+  return [...input.existingAttachments, ...uploads];
 }

@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -112,7 +112,9 @@ function RestoreBranchHarness(props: {
     clientSettingsHydrated: true,
     activeThreadShell: null,
     limitRecoveryHoldsSnooze: false,
-    activeLatestRun: null as never,
+    activeLatestRun: {
+      runId: RunId.make(`run:${props.thread.activeThreadId}`),
+    } as EnvironmentThreadShell["latestRun"],
     activeProjectCwd: "/repo",
     serverConfig: null,
     runtimeMode: "full-access" as never,
@@ -247,6 +249,10 @@ it.each(["Success", "Failure"] as const)(
     );
     await using screen = await render(harness(threadA));
     await page.getByRole("button", { name: "Stop", exact: true }).click();
+    expect(state.switchRef).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: { threadId: threadA.activeThreadId, runId: "run:thread:a" },
+    });
     await expect.element(page.getByRole("button", { name: "Stopping..." })).toBeDisabled();
     await screen.rerender(harness(threadB));
     await page.getByRole("button", { name: "Stop", exact: true }).click();

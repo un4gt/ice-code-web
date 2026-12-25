@@ -15,7 +15,7 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -31,7 +31,6 @@ import { waitForThreadShell } from "../../state/entities";
 import { openRevertConfirm } from "./ChatOverlayHosts";
 import { assetEnvironment } from "../../state/assets";
 import { readEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
@@ -81,6 +80,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     setThreadError,
   } = input;
   const navigate = useNavigate();
+  const router = useRouter();
   const createAttachmentAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
     reportFailure: false,
     refresh: true,
@@ -89,7 +89,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
     reportFailure: false,
   });
-  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
+  const forkThreadFromRun = useOrchestrationCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
 
@@ -188,8 +188,19 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const onForkFromRun = async (input: {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
+    readonly worktree?: boolean;
   }) => {
-    if (!activeThread || activeEnvironmentUnavailable) return;
+    const sourceLocation = router.state.resolvedLocation ?? router.state.location;
+    const stillOnSource = () =>
+      currentRouteThreadKeyRef.current === routeThreadKey &&
+      router.latestLocation.pathname === sourceLocation.pathname;
+    if (
+      !activeThread ||
+      activeThread.id !== input.sourceThreadId ||
+      activeEnvironmentUnavailable ||
+      !stillOnSource()
+    )
+      return;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
     const result = await forkThreadFromRun({
@@ -199,8 +210,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         targetThreadId,
         runId: input.runId,
         title: `${activeThread.title} fork`,
+        ...(input.worktree
+          ? { workspaceStrategy: { type: "worktree" as const, baseRef: "HEAD" } }
+          : {}),
       },
     });
+    if (!stillOnSource()) return;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
@@ -212,6 +227,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       return;
     }
     const targetThreadReady = await waitForThreadShell(targetThreadRef);
+    if (!stillOnSource()) return;
     if (!targetThreadReady) {
       setThreadError(
         activeThread.id,

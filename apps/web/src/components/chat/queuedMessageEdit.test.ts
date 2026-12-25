@@ -82,19 +82,24 @@ describe("queued message file edits", () => {
     { images: [], label: "file-only" },
     { images: [image], label: "mixed" },
   ])("preserves a generic file in a $label save", async ({ images }) => {
+    const uploadedImages = images.map(({ type, name, mimeType, sizeBytes }) => ({
+      type,
+      name,
+      mimeType,
+      sizeBytes,
+      id: "upload:screen",
+    }));
     const attachments = await prepareQueuedEditAttachments({
       existingAttachments: [],
-      images,
-      files: [file],
-      uploadFiles: async () => [uploadedFile],
-      readImage: async () => "data:image/png;base64,aW1hZ2U=",
+      newAttachments: [...images, file],
+      uploadAttachments: async () => [...uploadedImages, uploadedFile],
     });
     expect(attachments.at(-1)).toEqual(uploadedFile);
     expect(attachments.length).toBe(images.length + 1);
     if (images.length > 0)
       expect(attachments[0]).toMatchObject({
         type: "image",
-        dataUrl: "data:image/png;base64,aW1hZ2U=",
+        id: "upload:screen",
       });
   });
 
@@ -102,10 +107,8 @@ describe("queued message file edits", () => {
     await expect(
       prepareQueuedEditAttachments({
         existingAttachments: [],
-        images: [image],
-        files: [file],
-        uploadFiles: async () => [],
-        readImage: async () => "image",
+        newAttachments: [image, file],
+        uploadAttachments: async () => [],
       }),
     ).rejects.toThrow("Retry or remove");
   });

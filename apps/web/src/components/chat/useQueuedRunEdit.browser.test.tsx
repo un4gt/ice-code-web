@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
@@ -125,14 +126,22 @@ function Harness(props: {
   readonly runStatus: string;
   readonly hookRef: RefObject<HookResult | null>;
   readonly messages: ReadonlyArray<unknown>;
+  readonly promptRef: { current: string };
+  readonly currentRouteThreadKeyRef: { current: string };
 }) {
   const result = useQueuedRunEdit({
     environmentId: ENV,
     routeThreadRef: props.threadRef,
     threadDraftTarget: props.threadRef,
     activeThreadId: props.threadRef.threadId,
-    serverProjection: projection([{ id: RUN, status: props.runStatus }], props.messages),
-    promptRef: { current: "" },
+    serverProjection: projection(
+      appAtomRegistry.get(mocks.threadRuns(runsKey(props.threadRef))) ?? [
+        { id: RUN, status: props.runStatus },
+      ],
+      props.messages,
+    ),
+    promptRef: props.promptRef,
+    currentRouteThreadKeyRef: props.currentRouteThreadKeyRef,
     composerRef: { current: null },
   });
   useImperativeHandle(props.hookRef, () => result);
@@ -168,10 +177,19 @@ function view(
   runStatus: string,
   hook: { current: HookResult | null },
   messages: ReadonlyArray<unknown> = [],
+  promptRef = { current: "" },
+  currentRouteThreadKeyRef = { current: scopedThreadKey(threadRef) },
 ) {
   return (
     <AppAtomRegistryProvider>
-      <Harness threadRef={threadRef} runStatus={runStatus} hookRef={hook} messages={messages} />
+      <Harness
+        threadRef={threadRef}
+        runStatus={runStatus}
+        hookRef={hook}
+        messages={messages}
+        promptRef={promptRef}
+        currentRouteThreadKeyRef={currentRouteThreadKeyRef}
+      />
     </AppAtomRegistryProvider>
   );
 }
@@ -277,16 +295,28 @@ describe("useQueuedRunEdit", () => {
 
   it.each([
     // Cmd+Enter or Cmd-click with Queue as the default: save, then steer.
-    { dispatchMode: "steer", submissionIntent: "alternate", steers: true },
+    { dispatchMode: "steer", submissionIntent: "alternate", next: "same", steers: true },
+    { dispatchMode: "steer", submissionIntent: "alternate", next: "replaced", steers: false },
+    { dispatchMode: "steer", submissionIntent: "alternate", next: "delivered", steers: false },
     // Enter or the Update button with Steer as the default: save in place only.
-    { dispatchMode: "steer", submissionIntent: "foreground", steers: false },
+    { dispatchMode: "steer", submissionIntent: "foreground", next: "same", steers: false },
     // Cmd+Enter with Steer as the default queues, so the message stays queued.
-    { dispatchMode: "queue", submissionIntent: "alternate", steers: false },
+    { dispatchMode: "queue", submissionIntent: "alternate", next: "same", steers: false },
   ] as const)(
-    "a saved edit sent as $submissionIntent/$dispatchMode steers: $steers",
+    "a saved edit sent as $submissionIntent/$dispatchMode with $next run steers: $steers",
     async (submission) => {
       const { hook } = setup();
-      mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+      mocks.editQueuedRun.mockImplementation(async () => {
+        if (submission.next === "replaced") {
+          appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
+            { id: RunId.make("replacement"), status: "running", activeAttemptId: "attempt-2" },
+            { id: RUN, status: "queued" },
+          ]);
+        } else if (submission.next === "delivered") {
+          setRuns(THREAD_A, "running");
+        }
+        return { _tag: "Success" };
+      });
       mocks.promoteQueuedRun.mockResolvedValue({ _tag: "Success" });
       const activeRun = RunId.make("run-active");
       appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
@@ -583,6 +613,15 @@ describe("useQueuedRunEdit", () => {
         () => {},
       );
       await act(() => requested);
+      expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            edit: expect.objectContaining({
+              attachments: [expect.objectContaining({ type: "image", id: "saved-upload" })],
+            }),
+          }),
+        }),
+      );
       expect(requireHook(hook).isSaving).toBe(true);
       if (transition === "cancel") await act(() => requireHook(hook).cancelEdit());
       if (transition === "recover") await act(() => setRuns(THREAD_A, "running"));
@@ -608,6 +647,24 @@ describe("useQueuedRunEdit", () => {
       }
     },
   );
+
+  it("does not reset another thread's composer when a save completes after navigation", async () => {
+    const { hook } = setup();
+    const prompt = { current: "changed" };
+    const route = { current: scopedThreadKey(THREAD_A) };
+    const save = Promise.withResolvers<{ readonly _tag: "Success" }>();
+    mocks.editQueuedRun.mockReturnValue(save.promise);
+    await using screen = await render(view(THREAD_A, "queued", hook, [], prompt, route));
+    await beginChangedEdit(hook);
+    const saved = requireHook(hook).saveEdit(savedContent("changed"), () => {});
+    await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
+    route.current = scopedThreadKey(THREAD_B);
+    prompt.current = "work in B";
+    await screen.rerender(view(THREAD_B, "queued", hook, [], prompt, route));
+    save.resolve({ _tag: "Success" });
+    await act(() => saved);
+    expect(prompt.current).toBe("work in B");
+  });
 
   it("leaves a newer edit alone when a save from before navigation finishes", async () => {
     const { hook } = setup();

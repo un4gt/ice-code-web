@@ -10,6 +10,8 @@ import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { resolveEnvModeLabel } from "../BranchToolbar.logic";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -159,40 +161,62 @@ function AssistantForkButton({
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const [busy, setBusy] = useState(false);
+  const m = useMessages();
   const support = useV2ItemSupport({
     environmentId: ctx.activeThreadEnvironmentId,
     sourceThreadId: projectedItem.sourceThreadId,
     sourceItemId: projectedItem.sourceItemId,
   });
-  const canFork = canForkProjectedAssistantItem({
-    projectedItem,
-    capabilities: support.providerSession?.capabilities,
-  });
-
+  // Ice forks a completed run from its own history, independent of native provider forks.
   const onForkFromRun = ctx.onForkFromRun;
-  if (!canFork || onForkFromRun === undefined || projectedItem.item.runId === null) return null;
-  const runId = projectedItem.item.runId;
+  if (
+    !onForkFromRun ||
+    !canForkProjectedAssistantItem({ projectedItem }) ||
+    support.run?.status !== "completed" ||
+    support.run.id !== projectedItem.item.runId
+  )
+    return null;
+  const runId = support.run.id;
+  const fork = (worktree: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId, worktree }).finally(
+      () => setBusy(false),
+    );
+  };
+  const button = (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      disabled={busy}
+      aria-label={gt("Fork from this response")}
+    />
+  );
+  const icon = <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />;
+  if (ctx.canForkInWorktree) {
+    return (
+      <Menu>
+        <Tooltip>
+          <TooltipTrigger render={<MenuTrigger disabled={busy} render={button} />}>
+            {icon}
+          </TooltipTrigger>
+          <TooltipPopup side="top">
+            <T>Fork from this response</T>
+          </TooltipPopup>
+        </Tooltip>
+        <MenuPopup align="start">
+          <MenuItem onClick={() => fork(false)}>{resolveEnvModeLabel("local", m)}</MenuItem>
+          <MenuItem onClick={() => fork(true)}>{resolveEnvModeLabel("worktree", m)}</MenuItem>
+        </MenuPopup>
+      </Menu>
+    );
+  }
 
   return (
     <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
-                () => setBusy(false),
-              );
-            }}
-            aria-label={gt("Fork from this response")}
-          />
-        }
-      >
-        <GitForkIcon className={cn("size-3", busy && "animate-pulse")} />
+      <TooltipTrigger render={button} onClick={() => fork(false)}>
+        {icon}
       </TooltipTrigger>
       <TooltipPopup side="top">
         <T>Fork from this response</T>
@@ -256,7 +280,9 @@ function AssistantMessageMeta({
         showCopyButton={showCopyButton}
         streaming={copyStreaming}
       />
-      {projectedItem?.item.type === "assistant_message" ? (
+      {ctx.onForkFromRun &&
+      !message.streaming &&
+      projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
       ) : null}
       {!message.streaming && projectedItem ? (

@@ -4,7 +4,6 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -116,28 +115,26 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     return { terminalId, result };
   };
 
-  /** Ends a session and deletes its history. A failed close falls back to typing `exit`. */
+  /** A failed close can outlive the PTY, so never type a fallback command into its replacement. */
   const closeTerminalSession = (terminalId: string, target = threadRef) => {
     if (!target || !readEnvironmentScope(target.environmentId, AuthTerminalOperateScope)) return;
     const environmentId = target.environmentId;
     const threadId = target.threadId;
     void holdTerminalIdWhileClosing(target, terminalId, async () => {
-      const closeResult = await closeTerminalCommand({
+      await closeTerminalCommand({
         environmentId,
         input: { threadId, terminalId, deleteHistory: true },
       });
-      if (
-        closeResult._tag === "Failure" &&
-        !isAtomCommandInterrupted(closeResult) &&
-        readEnvironmentScope(environmentId, AuthTerminalOperateScope)
-      ) {
-        await writeTerminal({ environmentId, input: { threadId, terminalId, data: "exit\n" } });
-      }
     });
   };
 
-  const writeToTerminal = (terminalId: string, data: string) => {
-    if (!threadRef || !canWrite()) return null;
+  const writeToTerminal = (target: ScopedThreadRef, terminalId: string, data: string) => {
+    if (
+      threadRef?.environmentId !== target.environmentId ||
+      threadRef.threadId !== target.threadId ||
+      !canWrite()
+    )
+      return null;
     return writeTerminal({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, terminalId, data },
