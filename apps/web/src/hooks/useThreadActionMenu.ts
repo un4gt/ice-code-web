@@ -68,6 +68,11 @@ export function useThreadActionMenu(input: {
   readonly onStartRename: () => void;
   readonly onFind?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly canShareWithGuest: boolean;
+  readonly migrationAction?: (ref: ScopedThreadRef) => (() => void) | null;
+  readonly releaseAction?: (ref: ScopedThreadRef) => (() => void) | null;
+  readonly relatedActions?: ReturnType<
+    typeof import("../components/sidebar/AgentSessions").useAgentSessions
+  >["relatedActions"];
 }) {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
   const router = useRouter();
@@ -138,7 +143,13 @@ export function useThreadActionMenu(input: {
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+      const migrate = input.migrationAction?.(threadRef);
+      const release = input.releaseAction?.(threadRef);
+      const migrationLinks = input.relatedActions?.(threadRef) ?? [];
       const items = buildThreadActionMenuItems({
+        migrationLinks,
+        canMigrate: migrate != null,
+        canReleaseNative: release != null,
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canFind: onFind !== undefined,
         branch: thread.branch ?? null,
@@ -158,6 +169,8 @@ export function useThreadActionMenu(input: {
       const clicked = await settlePromise(() => api.contextMenu.show(items, position));
       if (clicked._tag === "Failure" || clicked.value === null) return;
       const action: ThreadActionMenuId = clicked.value;
+      const related = migrationLinks.find((item) => item.id === action);
+      if (related) return related.run();
       if (
         threadActionRequiresOperate(action) &&
         !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
@@ -195,6 +208,12 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "release-native":
+          release?.();
+          return;
+        case "migrate-thread":
+          migrate?.();
+          return;
         case "find":
           onFind?.(threadRef);
           return;

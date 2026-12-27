@@ -1,4 +1,5 @@
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
+import type { PendingEdit } from "./ChatOverlayHosts";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type {
   ProviderApprovalDecision,
@@ -92,6 +93,8 @@ export interface TimelineRowSharedState {
   workflowOpening: WorkflowOpening | null;
   /** Absent hides "Fork from this response", as in the guest view. */
   canForkInWorktree: boolean;
+  editableRuns?: ReadonlyMap<MessageId, PendingEdit> | undefined;
+  onEditFromHere?: ((pending: PendingEdit) => void) | undefined;
   onForkFromRun:
     | ((input: {
         readonly sourceThreadId: ThreadId;

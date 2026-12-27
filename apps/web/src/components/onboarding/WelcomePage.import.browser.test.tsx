@@ -1,4 +1,4 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -35,7 +35,6 @@ const state = vi.hoisted(() => ({
   refreshProviders: vi.fn(),
   completeOnboarding: vi.fn(),
   onDone: vi.fn(),
-  scan: vi.fn(),
   refreshScan: vi.fn(),
   waitForProject: vi.fn(),
   scanError: null as string | null,
@@ -92,31 +91,6 @@ vi.mock(import("../../state/projects"), async (original) => ({
   ...(await original()),
   projectEnvironment: { create: "createProject" } as never,
 }));
-vi.mock(import("../../state/agentSessions"), async (original) => ({
-  ...(await original()),
-  agentSessionImport: "importThreads" as never,
-}));
-vi.mock(import("../../onboarding/useProjectScans"), async (original) => {
-  const { useAtomValue } = await import("@effect/atom-react");
-  return {
-    ...(await original()),
-    useProjectScans: (ids: readonly EnvironmentId[]) => {
-      const candidates = useAtomValue(
-        state.candidates as Atom.Atom<AgentSessionProjectCandidate[]>,
-      );
-      return ids.map((environmentId) => {
-        state.scan({ environmentId });
-        return {
-          environmentId,
-          data: (state.scanPending ? null : { candidates, truncated: false }) as never,
-          isPending: state.scanPending,
-          error: state.scanError,
-          refresh: state.refreshScan,
-        };
-      });
-    },
-  };
-});
 vi.mock(import("../../state/terminal"), async (original) => {
   const actual = await original();
   return {
@@ -146,7 +120,6 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   useAtomCommand: ((
     command:
       | "createProject"
-      | "importThreads"
       | "refreshProviders"
       | "openTerminal"
       | "writeTerminal"
@@ -280,10 +253,28 @@ async function click(label: string) {
   await act(async () => target.click());
 }
 
+function WelcomeWithDiscovery() {
+  const candidates = useAtomValue(candidatesAtom());
+  return (
+    <WelcomePage
+      environmentId={primaryId}
+      onDone={state.onDone}
+      projectScan={{
+        environmentId: primaryId,
+        data: state.scanPending ? null : { candidates, truncated: false },
+        isPending: state.scanPending,
+        error: state.scanError,
+        refresh: state.refreshScan,
+        importThreads: state.importThreads,
+      }}
+    />
+  );
+}
+
 async function mountWelcome() {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <WelcomePage environmentId={primaryId} onDone={state.onDone} />
+      <WelcomeWithDiscovery />
     </RegistryContext.Provider>,
   );
 }
@@ -317,7 +308,6 @@ function setup() {
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
-  state.scan.mockReset();
   state.refreshScan.mockReset();
   state.waitForProject.mockReset().mockImplementation(waitForRecordedProject);
   state.scanError = null;
@@ -329,6 +319,22 @@ function setup() {
   localStorage.removeItem(welcomeImportSelectionKey(primaryId));
   return now;
 }
+
+it("starts without discovering or importing history when onboarding has no project scan", async () => {
+  using _now = setup();
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <WelcomePage environmentId={primaryId} onDone={state.onDone} />
+    </RegistryContext.Provider>,
+  );
+  expect(pageText()).not.toContain("Looking for projects");
+  expect(pageText()).not.toContain("Review all");
+  await click("Start");
+  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
+  expect(state.refreshScan).not.toHaveBeenCalled();
+  expect(state.createProject).not.toHaveBeenCalled();
+  expect(state.importThreads).not.toHaveBeenCalled();
+});
 
 it("rechecks after project creation and can retry its history without recreating the project", async () => {
   using _now = setup();

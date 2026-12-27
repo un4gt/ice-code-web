@@ -6,7 +6,6 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { findRevealRef } from "./markdownFindContext";
 import {
   type EnvironmentId,
-  type MessageId,
   type ScheduledTaskId,
   type ServerProviderSkill,
   ThreadId,
@@ -371,7 +370,9 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
             />
             <div className="flex items-center gap-0.5">
               {typeof revertTurnCount === "number" && (
-                <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+                <EditUserMessageButton
+                  onClick={() => ctx.onRevertToTurnCount(revertTurnCount, row.message.id)}
+                />
               )}
               <MessageCopyButton text={text} variant="ghost" />
               {promptLink !== null && (
@@ -509,6 +510,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
+  const editable =
+    userMessage.attribution === null && senderRef === null
+      ? ctx.editableRuns?.get(row.message.id)
+      : undefined;
   const revertTurnCount = row.revertTurnCount;
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
     (occurrence) => {
@@ -873,8 +878,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         </TooltipPopup>
       </Tooltip>
       <div className={cn("flex items-center gap-0.5", floatActions && "flex-wrap justify-end")}>
-        {typeof revertTurnCount === "number" && (
-          <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+        {editable !== undefined ? (
+          <EditUserMessageButton onClick={() => ctx.onEditFromHere?.(editable)} />
+        ) : (
+          typeof revertTurnCount === "number" && (
+            <EditUserMessageButton
+              onClick={() => ctx.onRevertToTurnCount(revertTurnCount, row.message.id)}
+            />
+          )
         )}
         {copyText && (
           <MessageCopyButton
@@ -1174,14 +1185,7 @@ function UserMessageIntentMarker({
   );
 }
 
-function RevertUserMessageButton({
-  turnCount,
-  messageId,
-}: {
-  turnCount: number;
-  messageId: MessageId;
-}) {
-  const ctx = use(TimelineRowCtx);
+function EditUserMessageButton({ onClick }: { onClick: () => void }) {
   const activity = use(TimelineRowActivityCtx);
   const gt = useGT();
 
@@ -1194,7 +1198,7 @@ function RevertUserMessageButton({
             size="xs"
             variant="ghost"
             disabled={activity.isRevertingCheckpoint || activity.isWorking}
-            onClick={() => ctx.onRevertToTurnCount(turnCount, messageId)}
+            onClick={onClick}
             aria-label={gt("Edit from here")}
           />
         }

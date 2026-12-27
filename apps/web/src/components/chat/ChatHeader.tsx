@@ -45,6 +45,10 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { EnvironmentTitleButton } from "../sidebar/EnvironmentSwitcher";
+import { useRouter } from "@tanstack/react-router";
+import { useAgentSessions } from "../sidebar/AgentSessions";
+import { useNativeHandoffMenu } from "../sidebar/NativeHandoff";
+import { buildThreadRouteParams } from "../../threadRoutes";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -200,7 +204,15 @@ export const ChatHeader = memo(function ChatHeader({
       }
     });
   };
+  const router = useRouter();
+  const sessions = useAgentSessions((ref) =>
+    router.navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+  );
+  const nativeHandoff = useNativeHandoffMenu();
   const { openMenu, closeMenu } = useThreadActionMenu({
+    releaseAction: nativeHandoff.action,
+    migrationAction: sessions.migrationAction,
+    relatedActions: sessions.relatedActions,
     threadRef: isServerThread ? activeThreadRef : null,
     projectCwd: activeProjectCwd,
     onStartRename: startRename,
@@ -220,6 +232,7 @@ export const ChatHeader = memo(function ChatHeader({
     startRename();
   };
   const handleHeaderContextMenu = (event: ReactMouseEvent) => {
+    if (event.target instanceof Node && !event.currentTarget.contains(event.target)) return;
     if (renamingTitle !== null) return;
     if (!isServerThread && onOpenProjectSettings === undefined) return;
     event.preventDefault();
@@ -259,6 +272,8 @@ export const ChatHeader = memo(function ChatHeader({
       onContextMenu={handleHeaderContextMenu}
     >
       <EnvironmentTitleButton />
+      {sessions.dialog}
+      {nativeHandoff.dialog}
       <WorkspaceBreadcrumb
         ariaLabel={gt("Thread breadcrumb")}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"

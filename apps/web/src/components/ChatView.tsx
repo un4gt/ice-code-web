@@ -2,6 +2,7 @@ import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { NativeHandoffBar } from "./sidebar/NativeHandoff";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -269,7 +270,7 @@ import { revisionedQuery } from "../state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { threadEnvironment } from "../state/threads";
+import { threadEnvironment, useNativeHandoff } from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -306,6 +307,8 @@ import {
   openBranchRestoreConfirm,
   PullRequestThreadDialogHost,
   RevertConfirmHost,
+  EditFromHereConfirmHost,
+  closeThreadHistoryDialogs,
 } from "./chat/ChatOverlayHosts";
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
@@ -470,7 +473,7 @@ export default function ChatView(props: ChatViewProps) {
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
-  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperateEnvironment = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const canReadTerminal = useEnvironmentScope(environmentId, AuthTerminalReadScope);
@@ -531,6 +534,12 @@ export default function ChatView(props: ChatViewProps) {
     waitForShell: draftThread !== null,
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
+  const nativeHandoff = useNativeHandoff(routeKind === "server" ? routeThreadDetailRef : null);
+  const canOperateThread = canOperateEnvironment && !nativeHandoff;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a handoff on another client invalidates previously opened history dialogs
+  useEffect(() => {
+    if (nativeHandoff) closeThreadHistoryDialogs(routeThreadKey);
+  }, [nativeHandoff, routeThreadKey]);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;
@@ -1431,6 +1440,7 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
   const supportsConversationRollback =
+    capabilities?.editFromHere !== true &&
     canOperateThread &&
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
@@ -1875,7 +1885,7 @@ export default function ChatView(props: ChatViewProps) {
     serverProjection?.runs.some((run) => run.iceDiffTurnCount !== undefined) === true;
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  const composerMounted = !showProviderSubagentBar && !nativeHandoff;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -1900,6 +1910,7 @@ export default function ChatView(props: ChatViewProps) {
           reportedModelSelection,
         );
   const showComposerContextStrip =
+    !nativeHandoff &&
     !embedded &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
@@ -2672,6 +2683,7 @@ export default function ChatView(props: ChatViewProps) {
         }
       : null;
   const compactThreadUnavailable =
+    !canOperateThread ||
     !supportsCompaction ||
     !activeThread ||
     !activeThreadHasCompactableConversation ||
@@ -3021,7 +3033,7 @@ export default function ChatView(props: ChatViewProps) {
     closeActiveRightPanelSurfaceStable,
   ]);
 
-  usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
+  usePasteToFocusComposer(embedded || nativeHandoff ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
@@ -3072,26 +3084,51 @@ export default function ChatView(props: ChatViewProps) {
   const openSideChatStable = useStableCallback(() => void sideChat.open());
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);
-  const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
-    useTimelineRewind({
-      environmentId,
-      routeThreadRef,
-      routeThreadKey,
-      currentRouteThreadKeyRef,
-      serverProjection,
-      activeThread,
-      timelineMessages,
-      phase,
-      isSendBusy,
-      isRevertingCheckpoint,
-      supportsConversationRollback,
-      activeEnvironmentUnavailable,
-      activeEnvironmentUnavailableLabel,
-      promptRef,
-      composerRef,
-      composerDraftTarget,
-      setThreadError,
-    });
+  const rollbackBlocked =
+    queueBlocksCompaction ||
+    feedbackUploading ||
+    threadDetailLoading ||
+    pendingApprovals.length > 0 ||
+    pendingUserInputs.length > 0;
+  const {
+    onConfirmRevertStable,
+    onForkFromRunStable,
+    onRevertTimelineTurnStable,
+    editableRuns,
+    onEditFromHere,
+    onConfirmEdit,
+  } = useTimelineRewind({
+    environmentId,
+    routeThreadRef,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    serverProjection,
+    activeThread,
+    timelineMessages,
+    serverVisibleTurnItems,
+    canEditFromHere:
+      canForkResponse &&
+      capabilities?.editFromHere === true &&
+      activeThread?.lineage.sideChat !== true &&
+      !queuedRunEdit.isEditing &&
+      activeRunningTurnId === null &&
+      !isWorking &&
+      displayedTimelineKey === routeThreadKey,
+    canCreateWorktree,
+    supportsRollback: capabilities?.conversationRollback === true,
+    rollbackBlocked,
+    maxFileAttachmentBytes,
+    phase,
+    isSendBusy,
+    isRevertingCheckpoint,
+    supportsConversationRollback,
+    activeEnvironmentUnavailable,
+    activeEnvironmentUnavailableLabel,
+    promptRef,
+    composerRef,
+    composerDraftTarget,
+    setThreadError,
+  });
   const onCompactContext = () => {
     if (compactDisabled) return;
     void sendStandaloneCommand("/compact", gt("Failed to compact context."));
@@ -3727,6 +3764,8 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenThread={onOpenRelatedThreadStable}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
+                  editableRuns={editableRuns}
+                  onEditFromHere={onEditFromHere}
                   supportsConversationRollback={supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
                   availableRevertTurnCounts={availableRevertTurnCounts}
@@ -3818,14 +3857,28 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {!nativeHandoff && <ChildThreadApprovals threadRef={activeThreadRef} />}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
-                          inert={queuedRunEdit.isSaving}
-                          aria-busy={queuedRunEdit.isSaving}
+                          inert={queuedRunEdit.isSaving || isRevertingCheckpoint}
+                          aria-busy={queuedRunEdit.isSaving || isRevertingCheckpoint}
                         >
                           <div className="relative z-10">
+                            {nativeHandoff && (
+                              <NativeHandoffBar
+                                key={routeThreadKey}
+                                threadRef={routeThreadRef}
+                                handoff={nativeHandoff}
+                                supported={
+                                  capabilities?.nativeSessionHandoff === true &&
+                                  !activeEnvironmentUnavailable &&
+                                  serverThread?.providerInstanceId === "codex" &&
+                                  !isSubagentThread &&
+                                  !serverThread.lineage.sideChat
+                                }
+                              />
+                            )}
                             {showProviderSubagentBar ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
@@ -4294,14 +4347,26 @@ export default function ChatView(props: ChatViewProps) {
         </ChatRightPanel>
       ) : null}
 
-      <RevertConfirmHost
-        threadKey={routeThreadKey}
-        environmentId={environmentId}
-        taskFolderPath={activeThreadWorktreePath}
-        projection={serverProjection}
-        worktreePath={activeThread?.worktreePath ?? null}
-        onConfirm={onConfirmRevertStable}
-      />
+      {!nativeHandoff && capabilities?.editFromHere === true && (
+        <EditFromHereConfirmHost
+          threadKey={routeThreadKey}
+          threadRef={routeThreadRef}
+          rollbackBlocked={rollbackBlocked}
+          editableRuns={editableRuns}
+          canCreateWorktree={canCreateWorktree}
+          onConfirm={onConfirmEdit}
+        />
+      )}
+      {!nativeHandoff && (
+        <RevertConfirmHost
+          threadKey={routeThreadKey}
+          environmentId={environmentId}
+          taskFolderPath={activeThreadWorktreePath}
+          projection={serverProjection}
+          worktreePath={activeThread?.worktreePath ?? null}
+          onConfirm={onConfirmRevertStable}
+        />
+      )}
       {embedded ? null : <LinkPullRequestDialogHost />}
       <ThreadVisitWatermark threadRef={routeThreadRef} />
       <ExpandedImageDialogHost threadKey={routeThreadKey} />

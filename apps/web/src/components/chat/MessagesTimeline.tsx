@@ -1,4 +1,5 @@
 import { T, useGT, useMessages, Var } from "gt-react";
+import type { PendingEdit } from "./ChatOverlayHosts";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { threadEnvironment } from "../../state/threads";
@@ -292,6 +293,8 @@ interface MessagesTimelineProps {
   } | null;
   workflowOpening?: WorkflowOpening | null;
   canForkInWorktree?: boolean;
+  editableRuns?: ReadonlyMap<MessageId, PendingEdit> | undefined;
+  onEditFromHere?: ((pending: PendingEdit) => void) | undefined;
   onForkFromRun?: (input: {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
@@ -400,6 +403,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   parentThreadLink = null,
   workflowOpening = null,
   canForkInWorktree = false,
+  editableRuns,
+  onEditFromHere,
   onForkFromRun,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
@@ -1146,6 +1151,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     turnItemSource,
     workflowOpening,
     canForkInWorktree,
+    editableRuns,
+    onEditFromHere,
     onForkFromRun,
     onToggleTurnFold,
     onToggleAttemptFold,

@@ -2,12 +2,16 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
+  ChatAttachmentId,
   ComposerContextId,
   EnvironmentId,
   IssueTrackerKind,
+  MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderSessionId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -44,7 +48,8 @@ import { buildDiffReviewComment, buildFileReviewComment } from "~/reviewCommentC
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "~/state/threads";
+import { readThreadShell } from "~/state/entities";
+import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -824,6 +829,439 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
+function mountChatStyles() {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("scans only on project menu demand, opens linked sessions and confirms native imports", async () => {
+  using _style = mountChatStyles();
+  const thread = threadWithHistory("sessions", 1);
+  const linked = threadWithHistory("bound", 1);
+  const imported = threadWithHistory("imported", 1);
+  using _environment = installFakeEnvironment([thread, linked, imported], {
+    agentSessions: true,
+    acceptCommands: true,
+  });
+  const scans: unknown[] = [];
+  const imports: unknown[] = [];
+  const updatedAt = "2026-01-03T10:10:00Z";
+  const candidate = {
+    id: "token-1",
+    instanceId: "codex",
+    title: "External conversation",
+    cwd: "/workspace/render",
+    updatedAt,
+  };
+  using _scan = answerRpc(WS_METHODS.agentSessionsScan, (input) => {
+    scans.push(input);
+    return Effect.succeed({
+      candidates: [
+        candidate,
+        { ...candidate, id: "token-2", title: "Linked conversation", threadId: linked.id },
+        { ...candidate, id: "token-3", instanceId: "acpRegistry", title: "Generic ACP" },
+      ],
+      scannedAt: updatedAt,
+      warnings: ["One unreadable file"],
+    });
+  });
+  using _import = answerRpc(WS_METHODS.agentSessionsImport, (input) => {
+    imports.push(input);
+    return Effect.succeed({ threadId: imported.id, alreadyImported: false, omitted: 3 });
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for sessions.")).toBeVisible();
+  const dialog = page.getByRole("alertdialog");
+  async function openProjectMenu() {
+    await page.getByLabelText("Filter threads by project", { exact: true }).click();
+    await userEvent.click(page.getByRole("option", { name: /render/ }), { button: "right" });
+    await expect.element(page.getByText("Import external history", { exact: true })).toBeVisible();
+  }
+  await openProjectMenu();
+  expect(scans).toEqual([]);
+  await page.getByText("Import external history", { exact: true }).click();
+  await expect.element(dialog.getByText("One unreadable file")).toBeVisible();
+  expect(dialog.getByText("Generic ACP").elements()).toHaveLength(0);
+  expect(scans).toEqual([{ projectId: PROJECT_ID }]);
+  await dialog.getByText("Linked conversation").click();
+  await expect.element(page.getByText("Answer 0 for bound.")).toBeVisible();
+  expect(imports).toEqual([]);
+  await openProjectMenu();
+  await page.getByText("Import external history", { exact: true }).click();
+  await dialog.getByText("External conversation").click();
+  expect(imports).toEqual([]);
+  await dialog.getByRole("button", { name: "Import session" }).click();
+  await expect.element(page.getByText("Answer 0 for imported.")).toBeVisible();
+  await expect.element(page.getByText("The history view omits 3 turns.")).toBeVisible();
+  expect(imports).toEqual([{ projectId: PROJECT_ID, candidateId: "token-1" }]);
+  expect(dispatchedCommands().filter((command) => command.type !== "thread.visit")).toEqual([]);
+});
+
+function exportableThread(
+  nativeId = "0a0a622d-e013-4358-a832-ba00c79299c8",
+  name = "export-source",
+) {
+  const thread = threadWithHistory(name, 1);
+  const providerThreadId = ProviderThreadId.make(nativeId);
+  const runId = RunId.make("e3fee765-fb14-4148-8622-0e7d0cddac4c");
+  return {
+    ...thread,
+    activeProviderThreadId: providerThreadId,
+    runs: [{ ...thread.runs[0]!, id: runId, providerThreadId, providerTurnId: "native-turn" }],
+    items: thread.items.map((item) => ({ ...item, runId })),
+  };
+}
+
+async function openThreadExportMenu(thread: FakeThread, source: "keyboard" | "mouse" = "keyboard") {
+  if (!readThreadShell(scopeThreadRef(ENVIRONMENT_ID, thread.id))) {
+    await act(() => emitThreadShell(thread));
+  }
+  const row = page.getByText(thread.title, { exact: true }).first();
+  await vi.waitFor(() => expect(row.element().closest("[data-sidebar-row]")).not.toBeNull());
+  const sidebarRow = row.element().closest<HTMLElement>("[data-sidebar-row]")!;
+  sidebarRow.focus();
+  if (source === "keyboard") {
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  } else {
+    await userEvent.click(row, { button: "right" });
+  }
+  await vi.waitFor(() => expect(document.body.innerText, source).toContain("Export Markdown"));
+}
+
+it("hands the original thread to Codex and keeps the draft through failed sync and retry", async () => {
+  const nativeId = "0a0a622d-e013-4358-a832-ba00c79299c8";
+  const handoffId = "aa203546-d357-4006-9335-66f0964de498";
+  const thread = exportableThread(nativeId, "handoff-source");
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], {
+    threadExport: true,
+    nativeSessionHandoff: true,
+    acceptCommands: true,
+  });
+  const release: unknown[] = [];
+  const reclaim: unknown[] = [];
+  const cwd = "/workspace/project & tools";
+  using _release = answerRpc(WS_METHODS.agentSessionsReleaseNative, (input) => {
+    release.push(input);
+    return Effect.succeed({ nativeId, cwd, handoffId });
+  });
+  using _reclaim = answerRpc(WS_METHODS.agentSessionsReclaimNative, (input) => {
+    reclaim.push(input);
+    if (reclaim.length === 1) return Effect.die("Codex still active");
+    const next = threadWithHistory("handoff-source", 2);
+    return Effect.promise(() => emitThreadShell({ ...next, nativeHandoffId: null })).pipe(
+      Effect.as({ addedTurns: 1 }),
+    );
+  });
+  await using screen = await renderActiveThread(thread);
+  const editor = screen.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+  await editor.click();
+  await insertText("keep this draft");
+  await openThreadExportMenu(thread);
+  await vi.waitFor(() => expect(document.body.innerText).toContain("Continue in Codex"));
+  await page.getByText("Continue in Codex", { exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect.element(dialog).toBeVisible();
+  expect(release).toEqual([]);
+  await dialog.getByRole("button", { name: "Continue in Codex" }).click();
+  await vi.waitFor(() => expect(document.body.innerText).toContain(`codex resume ${nativeId}`));
+  await expect.element(dialog.getByText(cwd)).toBeVisible();
+  expect(release).toEqual([{ threadId: thread.id, expectedLastRunId: thread.runs[0]!.id }]);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const sync = page.getByRole("button", { name: "Sync and return to Ice" });
+  await vi.waitFor(() => expect(document.body.innerText).toContain("Sync and return to Ice"));
+  await expect.element(editor).not.toBeInTheDocument();
+  await act(() => emitThreadShell({ ...thread, nativeHandoffId: handoffId }));
+  await vi.waitFor(() => expect(readThreadShell(ref)?.source.nativeHandoffId).toBe(handoffId));
+  await sync.click();
+  await vi.waitFor(() => expect(reclaim).toHaveLength(1));
+  await expect
+    .element(page.getByText("Sync failed. This thread is still read-only."))
+    .toBeVisible();
+  await expect.element(page.getByText("Codex still active")).toBeVisible();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toBe("keep this draft");
+  await expect.element(editor).not.toBeInTheDocument();
+  await sync.click();
+  await vi.waitFor(() => expect(reclaim).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(
+      appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection.runs,
+    ).toHaveLength(2),
+  );
+  await expect.element(page.getByText("Answer 1 for handoff-source.")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("keep this draft");
+  expect(reclaim).toEqual([
+    { threadId: thread.id, handoffId },
+    { threadId: thread.id, handoffId },
+  ]);
+  expect(dispatchedCommands().filter((command) => command.type !== "thread.visit")).toEqual([]);
+});
+
+it("ignores an invalid native handoff result and never offers a different session to resume", async () => {
+  const thread = exportableThread("81566ec0-9ab5-4564-8551-14160340747e", "handoff-invalid");
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], {
+    nativeSessionHandoff: true,
+    threadExport: true,
+    acceptCommands: true,
+  });
+  using _release = answerRpc(WS_METHODS.agentSessionsReleaseNative, () =>
+    Effect.succeed({
+      nativeId: "a2655bb4-fb89-4e1e-87d6-20c3c616b824",
+      handoffId: "2a5411d5-8bae-41c9-8103-6b7c7af09f81",
+      cwd: "/workspace",
+    }),
+  );
+  await using screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for handoff-invalid.")).toBeVisible();
+  await openThreadExportMenu(thread);
+  await page.getByText("Continue in Codex", { exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Continue in Codex" }).click();
+  await expect.element(page.getByText("Could not verify the handoff to Codex.")).toBeVisible();
+  expect(document.body.innerText).not.toContain("codex resume");
+  await expect
+    .element(screen.getByRole("textbox", { name: `Message ${thread.title}` }))
+    .toBeVisible();
+  expect(dispatchedCommands().filter((command) => command.type !== "thread.visit")).toEqual([]);
+});
+
+it("restores native handoff from the server and rejects stale send and rollback commands", async () => {
+  const thread = {
+    ...exportableThread("81566ec0-9ab5-4564-8551-14160340747e", "handoff-reopened"),
+    nativeHandoffId: "a2655bb4-fb89-4e1e-87d6-20c3c616b824",
+  };
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], {
+    nativeSessionHandoff: true,
+    acceptCommands: true,
+    editFromHere: true,
+    conversationRollback: true,
+  });
+  await using screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for handoff-reopened.")).toBeVisible();
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const sync = page.getByRole("button", { name: "Sync and return to Ice" });
+  await expect.element(sync).toBeEnabled();
+  await act(() => emitThreadShell({ ...thread, nativeHandoffId: null }));
+  await vi.waitFor(() => expect(readThreadShell(ref)?.source.nativeHandoffId).toBeNull());
+  await expect
+    .element(screen.getByRole("textbox", { name: `Message ${thread.title}` }))
+    .not.toBeInTheDocument();
+  expect(page.getByRole("button", { name: "Edit from here" }).elements()).toHaveLength(0);
+  const options = { reportFailure: false };
+  const send = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.startTurn,
+    {
+      environmentId: ENVIRONMENT_ID,
+      input: {
+        threadId: thread.id,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        message: {
+          messageId: MessageId.make("stale"),
+          role: "user",
+          text: "/compact",
+          attachments: [],
+        },
+      },
+    },
+    options,
+  );
+  const runId = thread.runs[0]!.id;
+  const rollback = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.rollback,
+    {
+      environmentId: ENVIRONMENT_ID,
+      input: {
+        type: "thread.rollback",
+        threadId: thread.id,
+        beforeRunId: runId,
+        expectedLastRunId: runId,
+      },
+    },
+    options,
+  );
+  expect(send._tag).toBe("Failure");
+  expect(rollback._tag).toBe("Failure");
+  expect(dispatchedCommands().filter((command) => command.type !== "thread.visit")).toEqual([]);
+});
+
+it("blocks stale native handoff from the header if work starts before confirmation", async () => {
+  const thread = exportableThread("a75ce362-4ff1-44c9-b679-617c7d177d6e", "handoff-stale");
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], {
+    nativeSessionHandoff: true,
+    acceptCommands: true,
+  });
+  const calls: unknown[] = [];
+  using _release = answerRpc(WS_METHODS.agentSessionsReleaseNative, (input) => {
+    calls.push(input);
+    return Effect.fail({ message: "Unexpected handoff" });
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for handoff-stale.")).toBeVisible();
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  if (!readThreadShell(ref)) await act(() => emitThreadShell(thread));
+  await vi.waitFor(() =>
+    expect(readThreadShell(ref)?.activeProviderThreadId).toBe(thread.activeProviderThreadId),
+  );
+  await page.getByRole("button", { name: `Thread actions for ${thread.title}` }).click();
+  await vi.waitFor(() => expect(document.body.innerText).toContain("Continue in Codex"));
+  await page.getByText("Continue in Codex", { exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect.element(dialog).toBeVisible();
+  const queued = {
+    ...threadWithHistory("handoff-stale", 2).runs[1]!,
+    status: "queued" as const,
+    startedAt: null,
+    completedAt: null,
+  };
+  await act(() => emitThreadEvent(thread.id, { type: "run.created", payload: queued }));
+  await vi.waitFor(() =>
+    expect(
+      appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection.runs.at(-1)
+        ?.status,
+    ).toBe("queued"),
+  );
+  await dialog.getByRole("button", { name: "Continue in Codex" }).click();
+  await expect
+    .element(page.getByText("This thread can no longer be handed off to Codex."))
+    .toBeVisible();
+  expect(calls).toEqual([]);
+});
+
+it("exports a Codex copy only after confirmation and offers a command without running it", async () => {
+  const thread = exportableThread();
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], {
+    threadExport: true,
+    acceptCommands: true,
+  });
+  const calls: unknown[] = [];
+  const nativeId = "c7e3de2e-dd39-4c91-b661-46ba0b8ecf65";
+  const cwd = "/workspace/project & tools";
+  using _copy = answerRpc(ORCHESTRATION_V2_WS_METHODS.exportCodexCopy, (input) => {
+    calls.push(input);
+    return Effect.succeed({ nativeId, cwd });
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for export-source.")).toBeVisible();
+  const item = page.getByText("Export as Codex copy", { exact: true });
+  await openThreadExportMenu(thread);
+  expect(page.getByText("Continue in Codex", { exact: true }).elements()).toHaveLength(0);
+  const before = [...dispatchedCommands()];
+  await item.click();
+  const dialog = page.getByRole("alertdialog");
+  await vi.waitFor(() =>
+    expect(dialog.element().textContent).toContain(
+      "current verifiable segment of native Codex history",
+    ),
+  );
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await vi.waitFor(() => expect(dialog.elements()).toHaveLength(0));
+  expect(calls).toEqual([]);
+  await openThreadExportMenu(thread);
+  await item.click();
+  await dialog.getByRole("button", { name: "Create copy" }).click();
+  await vi.waitFor(() => expect(document.body.innerText).toContain(`codex resume ${nativeId}`));
+  await expect.element(dialog.getByText("Render scenarios", { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText(cwd, { exact: true })).toBeVisible();
+  await expect.element(dialog.getByRole("button", { name: "Copy command" })).toBeVisible();
+  using clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  await dialog.getByRole("button", { name: "Copy command" }).click();
+  expect(clipboard.mock.calls).toEqual([[`codex resume ${nativeId}`]]);
+  expect(calls).toEqual([{ threadId: thread.id, expectedLastRunId: thread.runs[0]!.id }]);
+  expect(dispatchedCommands()).toEqual(before);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await vi.waitFor(() => expect(dialog.elements()).toHaveLength(0));
+});
+
+it("blocks a stale Codex copy confirmation when a different run finishes", async () => {
+  const thread = exportableThread();
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], { threadExport: true });
+  const calls: unknown[] = [];
+  using _copy = answerRpc(ORCHESTRATION_V2_WS_METHODS.exportCodexCopy, (input) => {
+    calls.push(input);
+    return Effect.die("Unexpected request for a stale Codex copy");
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for export-source.")).toBeVisible();
+  await openThreadExportMenu(thread, "mouse");
+  await page.getByText("Export as Codex copy", { exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect.element(dialog).toBeVisible();
+  const next = {
+    ...thread.runs[0]!,
+    id: RunId.make("0249ba84-5108-4223-ade3-16a790c77fad"),
+    ordinal: 2,
+  };
+  await act(() => emitThreadShell({ ...thread, runs: [...thread.runs, next] }));
+  await vi.waitFor(() =>
+    expect(readThreadShell(scopeThreadRef(ENVIRONMENT_ID, thread.id))?.latestRun?.runId).toBe(
+      next.id,
+    ),
+  );
+  await dialog.getByRole("button", { name: "Create copy" }).click();
+  await vi.waitFor(() => expect(dialog.elements()).toHaveLength(0));
+  await expect
+    .element(page.getByText("Export is no longer available for this thread."))
+    .toBeVisible();
+  expect(calls).toEqual([]);
+});
+
+it("exports Markdown from the thread endpoint without reconstructing the visible timeline", async () => {
+  const thread = threadWithHistory("export-markdown", 1);
+  using _style = mountChatStyles();
+  using _environment = installFakeEnvironment([thread], { threadExport: true });
+  const fallback = globalThis.fetch;
+  const markdown = "# 从服务端导出\n\n**Completed**\n";
+  let status = 409;
+  using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.endsWith(`/api/orchestration/threads/${thread.id}/export.md`)) {
+      if (status !== 200)
+        return Promise.resolve(Response.json({ message: "unavailable" }, { status }));
+      return Promise.resolve(
+        new Response(markdown, { headers: { "Content-Type": "text/markdown; charset=utf-8" } }),
+      );
+    }
+    return fallback(input, init);
+  });
+  const downloads: Array<{ name: string; content: Promise<string> }> = [];
+  using _download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloads.push({
+      name: this.download,
+      content: fetch(this.href).then((response) => response.text()),
+    });
+  });
+  await using _screen = await renderActiveThread(thread);
+  await expect.element(page.getByText("Answer 0 for export-markdown.")).toBeVisible();
+  await openThreadExportMenu(thread);
+  expect(page.getByText("Export as Codex copy", { exact: true }).elements()).toHaveLength(0);
+  await page.getByText("Export Markdown", { exact: true }).click();
+  await expect.element(page.getByText("There are no finished messages to export.")).toBeVisible();
+  expect(downloads).toEqual([]);
+  status = 422;
+  await openThreadExportMenu(thread);
+  await page.getByText("Export Markdown", { exact: true }).click();
+  await expect.element(page.getByText("This provider is unavailable for export.")).toBeVisible();
+  expect(downloads).toEqual([]);
+  status = 200;
+  await openThreadExportMenu(thread);
+  await page.getByText("Export Markdown", { exact: true }).click();
+  await vi.waitFor(() => expect(downloads).toHaveLength(1));
+  expect(downloads[0]!.name).toBe(`Ice - ${thread.title}.md`);
+  expect(await downloads[0]!.content).toBe(markdown);
+});
+
 async function reportGitCheckout(isRepo = true) {
   await act(() =>
     emitVcsStatus({
@@ -860,6 +1298,7 @@ it("forks only a completed response, choosing the source checkout or an independ
   });
   await using _screen = await renderActiveThread(thread);
   await expect.element(page.getByText("Answer 1 for fork-source.")).toBeVisible();
+  expect(page.getByRole("button", { name: "Edit from here" }).elements()).toHaveLength(0);
   await reportGitCheckout();
   const fork = page.getByRole("button", { name: "Fork from this response" });
   await expect.element(fork).toBeInTheDocument();
@@ -889,10 +1328,16 @@ it("forks only a completed response, choosing the source checkout or an independ
   expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
 });
 
-it.each(["stay", "leave"])(
-  "opens a late fork only while still on the source thread (%s)",
-  async (action) => {
-    const original = threadWithHistory("fork-" + action, 1);
+it.each([
+  { action: "stay", edit: false },
+  { action: "leave", edit: false },
+  { action: "stay", edit: true },
+  { action: "leave", edit: true },
+])(
+  "opens a late fork only while still on the source thread ($action, edit=$edit)",
+  async ({ action, edit }) => {
+    using _style = edit ? mountChatStyles() : null;
+    const original = threadWithHistory((edit ? "edit-" : "fork-") + action, 1);
     const runId = RunId.make("2390b7cb-f01a-4a5a-a9b8-bf268109394d");
     const thread = {
       ...original,
@@ -900,7 +1345,12 @@ it.each(["stay", "leave"])(
       items: original.items.map((item) => ({ ...item, runId })),
     };
     const other = threadWithHistory("other-" + action, 1);
-    using _environment = installFakeEnvironment([thread, other], { acceptCommands: true });
+    using _environment = installFakeEnvironment([thread, other], {
+      acceptCommands: true,
+      editFromHere: edit,
+    });
+    const source = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    if (edit) useComposerDraftStore.getState().setPrompt(source, "Unsent source draft");
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -916,26 +1366,299 @@ it.each(["stay", "leave"])(
     });
     await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
     await reportGitCheckout();
-    const fork = page.getByRole("button", { name: "Fork from this response" });
-    await expect.element(fork).toHaveAttribute("aria-haspopup", "menu");
-    await fork.click();
-    await page.getByRole("menuitem", { name: "New worktree" }).click();
+    if (edit) {
+      await page.getByRole("button", { name: "Edit from here" }).click();
+      await expect.element(page.getByRole("button", { name: "Edit in new thread" })).toHaveFocus();
+      await page.getByRole("button", { name: "Cancel" }).click();
+      expect(dispatchedCommands().some((command) => command.type === "thread.fork")).toBe(false);
+      await page.getByRole("button", { name: "Edit from here" }).click();
+      await page
+        .getByRole("button", { name: action === "stay" ? "Edit in new thread" : "New worktree" })
+        .click();
+    } else {
+      const fork = page.getByRole("button", { name: "Fork from this response" });
+      await expect.element(fork).toHaveAttribute("aria-haspopup", "menu");
+      await fork.click();
+      await page.getByRole("menuitem", { name: "New worktree" }).click();
+    }
     await vi.waitFor(() =>
       expect(dispatchedCommands().some((command) => command.type === "thread.fork")).toBe(true),
     );
     const command = dispatchedCommands().find((command) => command.type === "thread.fork")!;
+    expect(command.sourcePoint).toEqual({ type: edit ? "before_run" : "run", runId });
+    if (edit && action === "stay") expect(command).not.toHaveProperty("workspaceStrategy");
+    else expect(command.workspaceStrategy).toEqual({ type: "worktree", baseRef: "HEAD" });
     if (action === "leave") {
       await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
       await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
     }
-    const target = threadWithHistory(command.targetThreadId, 1);
+    const target = threadWithHistory(command.targetThreadId, edit ? 0 : 1);
     await act(() => emitThreadShell(target));
     await expect.element(page.getByText(target.title, { exact: true }).first()).toBeVisible();
     const expected = action === "leave" ? other : target;
-    await expect.element(page.getByText(`Answer 0 for ${expected.id}.`)).toBeVisible();
+    if (edit) {
+      const draft = useComposerDraftStore.getState().getComposerDraft;
+      expect(draft(source)?.prompt).toBe("Unsent source draft");
+      expect(draft(scopeThreadRef(ENVIRONMENT_ID, target.id))?.prompt).toBe(
+        `${thread.id}: question 0`,
+      );
+      expect(dispatchedCommands().filter((command) => command.type === "thread.fork")).toHaveLength(
+        1,
+      );
+      expect(
+        dispatchedCommands().some(
+          (command) =>
+            command.type === "message.dispatch" ||
+            command.type === "checkpoint.rollback" ||
+            command.type === "thread.rollback.check" ||
+            command.type === "thread.rollback",
+        ),
+      ).toBe(false);
+    }
+    if (edit && action === "stay") {
+      await expect
+        .element(page.getByTestId("composer-editor"))
+        .toHaveTextContent(`${thread.id}: question 0`);
+    } else {
+      await expect.element(page.getByText(`Answer 0 for ${expected.id}.`)).toBeVisible();
+    }
     expect(router.latestLocation.pathname).toBe(`/${ENVIRONMENT_ID}/${expected.id}`);
   },
 );
+
+it("checks attachments before editing a prompt and excludes server-blocked, steer and system messages", async () => {
+  using _style = mountChatStyles();
+  const original = threadWithHistory("edit-guard", 4);
+  const runId = RunId.make("dfb60e08-29b8-41b8-b9a2-0e07349d2cc9");
+  const lastId = RunId.make("8912fa24-b2ed-42d1-aa2f-22768c0483e0");
+  const thread: FakeThread = {
+    ...original,
+    runs: original.runs.map((run, index) => ({
+      ...run,
+      id: index === 0 ? runId : index === 3 ? lastId : run.id,
+      iceCanRollback: index === 0,
+      iceEditablePrompt: index !== 1,
+    })),
+    items: original.items.map((item) => {
+      if (item.runId === original.runs[0]!.id) {
+        if (item.type !== "user_message") return { ...item, runId };
+        return {
+          ...item,
+          runId,
+          attachments: [
+            {
+              type: "file",
+              id: ChatAttachmentId.make("gone"),
+              name: "expired.txt",
+              mimeType: "text/plain",
+              sizeBytes: 5,
+            },
+          ],
+        };
+      }
+      if (item.runId === original.runs[3]!.id)
+        return item.type === "user_message"
+          ? { ...item, runId: lastId, createdBy: "agent", creationSource: "server" }
+          : { ...item, runId: lastId };
+      if (item.type !== "user_message") return item;
+      if (item.runId === original.runs[2]!.id) return { ...item, inputIntent: "steer" };
+      return item;
+    }),
+  };
+  using _environment = installFakeEnvironment([thread], {
+    editFromHere: true,
+    conversationRollback: true,
+    maxUploadBytes: 1024,
+    acceptCommands: true,
+  });
+  using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl: "/edit-missing", expiresAt: 0 }),
+  );
+  let attachmentResponse = new Response(null, { status: 404 });
+  const originalFetch = globalThis.fetch;
+  using _fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((url, init) =>
+      String(url).endsWith("/edit-missing")
+        ? Promise.resolve(attachmentResponse.clone())
+        : originalFetch(url, init),
+    );
+  await using _screen = await renderActiveThread(thread);
+  const edit = page.getByRole("button", { name: "Edit from here" });
+  await expect.element(edit).toBeInTheDocument();
+  expect(edit.elements()).toHaveLength(1);
+  await edit.click();
+  await page.getByRole("button", { name: "Edit in new thread" }).click();
+  await expect
+    .element(page.getByText(/Could not restore attachment: expired.txt/).first())
+    .toBeVisible();
+  attachmentResponse = new Response("cut");
+  await edit.click();
+  await page.getByRole("button", { name: "Rewind this thread" }).click();
+  await page.getByRole("button", { name: "Remove history and edit" }).click();
+  await expect.element(page.getByText(/attachment that cannot be restored/).first()).toBeVisible();
+  expect(
+    dispatchedCommands().some(
+      (command) =>
+        command.type === "thread.fork" ||
+        command.type === "message.dispatch" ||
+        command.type === "thread.rollback",
+    ),
+  ).toBe(false);
+});
+
+it("invalidates a conversation rollback if a new last run arrives before confirmation", async () => {
+  using _style = mountChatStyles();
+  const original = threadWithHistory("rollback-stale", 1);
+  const runId = RunId.make("f1c77e6e-cbd0-4103-be42-bb079f52b7b0");
+  const thread = {
+    ...original,
+    runs: [{ ...original.runs[0]!, id: runId, iceCanRollback: true }],
+    items: original.items.map((item) => ({ ...item, runId })),
+  };
+  using _environment = installFakeEnvironment([thread], {
+    editFromHere: true,
+    conversationRollback: true,
+    acceptCommands: true,
+  });
+  await using _screen = await renderActiveThread(thread);
+  const edit = page.getByRole("button", { name: "Edit from here" });
+  await edit.click();
+  await page.getByRole("button", { name: "Rewind this thread" }).click();
+  const confirm = page.getByRole("button", { name: "Remove history and edit" });
+  await expect.element(confirm).toBeEnabled();
+  const newRun = {
+    ...threadWithHistory("rollback-stale", 2).runs[1]!,
+    id: RunId.make("a47bf84e-6f4d-484f-b396-c35a740dcb79"),
+  };
+  await act(() => emitThreadEvent(thread.id, { type: "run.created", payload: newRun }));
+  await expect.element(confirm).toBeDisabled();
+  await expect.element(page.getByText(/The thread changed/)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  const checks = dispatchedCommands().filter((command) => command.type === "thread.rollback.check");
+  expect(checks).toEqual([
+    expect.objectContaining({ beforeRunId: runId, expectedLastRunId: runId }),
+  ]);
+  expect(dispatchedCommands().some((command) => command.type === "thread.rollback")).toBe(false);
+  await act(() =>
+    emitThreadEvent(thread.id, {
+      type: "run.updated",
+      payload: { ...newRun, status: "running", completedAt: null },
+    }),
+  );
+  await vi.waitFor(() => expect(edit.elements()).toHaveLength(0));
+});
+
+it("requires a second confirmation for conversation rollback, blocks drafts and locks input until acknowledgement", async () => {
+  using _style = mountChatStyles();
+  const original = threadWithHistory("rollback", 2);
+  const beforeRunId = RunId.make("24d3fb4b-1b2b-4884-8d1d-aca915c8c75d");
+  const expectedLastRunId = RunId.make("8941cb3b-a4ff-491b-941a-15fb92183424");
+  const thread = {
+    ...original,
+    runs: [
+      { ...original.runs[0]!, id: beforeRunId, iceCanRollback: true },
+      { ...original.runs[1]!, id: expectedLastRunId },
+    ],
+    items: original.items.map((item) => ({
+      ...item,
+      runId: item.runId === original.runs[0]!.id ? beforeRunId : expectedLastRunId,
+    })),
+  };
+  let refuse = true;
+  let refuseCheck = true;
+  using _environment = installFakeEnvironment([thread], {
+    editFromHere: true,
+    conversationRollback: true,
+    acceptCommands: true,
+    holdCommand: (command) =>
+      (command.type === "thread.rollback" && refuse) ||
+      (command.type === "thread.rollback.check" && refuseCheck),
+  });
+  await using _screen = await renderActiveThread(thread);
+  const editor = page.getByTestId("composer-editor");
+  const edit = page.getByRole("button", { name: "Edit from here" });
+  const rollback = page.getByRole("button", { name: "Rewind this thread" });
+  const confirm = page.getByRole("button", { name: "Remove history and edit" });
+  const cancel = page.getByRole("button", { name: "Cancel" });
+  const requests = () =>
+    dispatchedCommands().filter((command) => command.type === "thread.rollback");
+  const checks = () =>
+    dispatchedCommands().filter((command) => command.type === "thread.rollback.check");
+  await expect.element(page.getByText("Answer 1 for rollback.")).toBeVisible();
+  await edit.last().click();
+  await expect.element(page.getByRole("button", { name: "Edit in new thread" })).toBeEnabled();
+  expect(rollback.elements()).toHaveLength(0);
+  expect(checks()).toEqual([]);
+  await cancel.click();
+  await edit.first().click();
+  await vi.waitFor(() =>
+    expect(checks()).toEqual([
+      {
+        type: "thread.rollback.check",
+        commandId: expect.any(String),
+        threadId: thread.id,
+        beforeRunId,
+        expectedLastRunId,
+      },
+    ]),
+  );
+  expect(rollback.elements()).toHaveLength(0);
+  await act(() => rejectPendingCommand("Check unavailable"));
+  expect(rollback.elements()).toHaveLength(0);
+  expect(page.getByText(/Check unavailable/).elements()).toHaveLength(0);
+  await expect.element(page.getByRole("button", { name: "Edit in new thread" })).toBeEnabled();
+  refuseCheck = false;
+  await cancel.click();
+  await editor.click();
+  await insertText("unsent");
+  await edit.first().click();
+  await expect.element(rollback).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Edit in new thread" })).toBeEnabled();
+  await cancel.click();
+  await editor.click();
+  await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+  await vi.waitFor(() => expect(editor.element().textContent).toBe(""));
+  await edit.first().click();
+  await rollback.click();
+  await expect.element(confirm).toBeEnabled();
+  await cancel.click();
+  expect(requests()).toEqual([]);
+  await edit.first().click();
+  await rollback.click();
+  await confirm.click();
+  await vi.waitFor(() =>
+    expect(requests()).toEqual([
+      {
+        type: "thread.rollback",
+        commandId: expect.any(String),
+        threadId: thread.id,
+        beforeRunId,
+        expectedLastRunId,
+      },
+    ]),
+  );
+  expect(editor.element().closest("[inert]")).not.toBeNull();
+  await act(() => rejectPendingCommand("History changed"));
+  await expect.element(page.getByText(/History changed/).first()).toBeVisible();
+  expect(editor.element().closest("[inert]")).toBeNull();
+  await vi.waitFor(() => expect(editor.element().textContent).toBe(""));
+  refuse = false;
+  await edit.first().click();
+  await rollback.click();
+  await confirm.click();
+  await expect.element(editor).toHaveTextContent("rollback: question 0");
+  expect(requests()).toHaveLength(2);
+  expect(checks()).toHaveLength(5);
+  expect(
+    dispatchedCommands().some(
+      (command) =>
+        command.type === "thread.fork" ||
+        command.type === "message.dispatch" ||
+        command.type === "checkpoint.rollback",
+    ),
+  ).toBe(false);
+});
 
 it("starts a new worktree from the composer and keeps the draft on refusal without a root resend", async () => {
   using _environment = installFakeEnvironment([]);

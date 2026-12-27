@@ -257,6 +257,10 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { readThreadExports, useThreadExport } from "./sidebar/ThreadExport";
+import { useAgentSessions } from "./sidebar/AgentSessions";
+import { useNativeHandoffMenu } from "./sidebar/NativeHandoff";
+import { projectImportTargets } from "./sidebar/sessionTargets";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipProvider } from "./ui/tooltip";
 import {
@@ -922,6 +926,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const gt = useGT();
   const messages = useMessages();
   const switcher = useEnvironmentSwitcher();
+  const threadExport = useThreadExport();
+  const nativeHandoff = useNativeHandoffMenu();
   const environmentScope = switcher?.scope ?? null;
   const {
     projects,
@@ -1272,68 +1278,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setProjectGroupPinned,
     toggleProjectGroupPin,
   } = useProjectPin();
-  const handleProjectSettings = useStableCallback(
-    (
-      event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
-      projectGroup: SidebarProjectSnapshot,
-    ) => {
-      event.preventDefault();
-      event.stopPropagation();
-      suppressNextScopeChangeRef.current = true;
-      dispatchProjectScopeMenu({ type: "project-settings-opened" });
-      openProjectSettings(projectGroup);
-    },
-  );
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     void handleNewThread(scopeProjectRef(group.environmentId, group.id));
   });
-  const handleProjectFolderContextMenu = useStableCallback(
-    (
-      group: SidebarProjectSnapshot,
-      position: { x: number; y: number },
-      source: ContextMenuSource,
-    ) => {
-      const api = readLocalApi();
-      if (!api) return;
-      void (async () => {
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              { id: "new-thread", label: gt("New thread") },
-              { id: "copy-path", label: gt("Copy path") },
-              ...(canPinProject(group)
-                ? [
-                    group.pinned
-                      ? { id: "unpin", label: gt("Unpin project"), icon: "pin-off" }
-                      : { id: "pin", label: gt("Pin project"), icon: "pin" },
-                  ]
-                : []),
-              { id: "project-settings", label: gt("Project settings"), icon: "settings" },
-            ],
-            position,
-            source,
-          ),
-        );
-        if (clicked._tag === "Failure") return;
-        switch (clicked.value) {
-          case "new-thread":
-            startThreadInProjectFolder(group);
-            return;
-          case "copy-path":
-            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
-            return;
-          case "pin":
-          case "unpin":
-            setProjectGroupPinned(group, clicked.value === "pin");
-            return;
-          case "project-settings":
-            openProjectSettings(group);
-            return;
-        }
-      })();
-    },
-  );
 
   const {
     workingShelfEnabled,
@@ -1509,6 +1457,96 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
 
+  const sessions = useAgentSessions(navigateToThread);
+  const handleProjectFolderContextMenu = useStableCallback(
+    (
+      group: SidebarProjectSnapshot,
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      const api = readLocalApi();
+      if (!api) return;
+      void (async () => {
+        const targets = projectImportTargets(group.memberProjectRefs);
+        const imports = targets.map(({ environment, root }, index) => ({
+          id: `import-history:${index}`,
+          label:
+            group.memberProjectRefs.length === 1
+              ? gt("Import external history")
+              : `${gt("Import external history")} · ${environment} · ${root}`,
+          icon: "history",
+        }));
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              { id: "new-thread", label: gt("New thread") },
+              ...imports,
+              { id: "copy-path", label: gt("Copy path") },
+              ...(canPinProject(group)
+                ? [
+                    group.pinned
+                      ? { id: "unpin", label: gt("Unpin project"), icon: "pin-off" }
+                      : { id: "pin", label: gt("Pin project"), icon: "pin" },
+                  ]
+                : []),
+              { id: "project-settings", label: gt("Project settings"), icon: "settings" },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure") return;
+        const target = targets[imports.findIndex((item) => item.id === clicked.value)];
+        if (target) {
+          void sessions.openImport(target);
+          return;
+        }
+        switch (clicked.value) {
+          case "new-thread":
+            startThreadInProjectFolder(group);
+            return;
+          case "copy-path":
+            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
+            return;
+          case "pin":
+          case "unpin":
+            setProjectGroupPinned(group, clicked.value === "pin");
+            return;
+          case "project-settings":
+            openProjectSettings(group);
+            return;
+        }
+      })();
+    },
+  );
+  const handleProjectSettings = useStableCallback(
+    (
+      event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
+      projectGroup: SidebarProjectSnapshot,
+    ) => {
+      event.preventDefault();
+      event.stopPropagation();
+      suppressNextScopeChangeRef.current = true;
+      dispatchProjectScopeMenu({ type: "project-settings-opened" });
+      if (
+        event.type !== "click" &&
+        projectImportTargets(projectGroup.memberProjectRefs).length > 0
+      ) {
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const position =
+          "clientX" in event
+            ? { x: event.clientX, y: event.clientY }
+            : { x: bounds.left, y: bounds.bottom };
+        handleProjectFolderContextMenu(
+          projectGroup,
+          position,
+          "clientX" in event ? "mouse" : "keyboard",
+        );
+        return;
+      }
+      openProjectSettings(projectGroup);
+    },
+  );
   const handleThreadFileDrop = async (threadRef: ScopedThreadRef, files: File[]) => {
     const dropId = queuePendingFileDrop({ threadRef, files });
     const landedBefore =
@@ -2690,6 +2728,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
           null;
         const configLoaded = serverConfigs.has(thread.environmentId);
+        const exports = readThreadExports(threadRef);
+        const release = nativeHandoff.action(threadRef);
+        const migrate = sessions.migrationAction(threadRef);
+        const migrationLinks = sessions.relatedActions(threadRef);
         const supportsAutoSettleOptOut =
           serverConfigs.get(thread.environmentId)?.environment.capabilities
             .threadAutoSettleOptOut === true;
@@ -2713,6 +2755,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
+              canExportMarkdown: exports !== null,
+              canExportCodexCopy: exports?.expectedLastRunId != null,
+              canReleaseNative: release !== null,
+              canMigrate: migrate !== null,
+              migrationLinks,
               canOperate: readEnvironmentScope(
                 threadRef.environmentId,
                 AuthOrchestrationOperateScope,
@@ -2753,6 +2800,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (threadActionRequiresOperate(clicked.value) && !checkThreadOperations([thread])) return;
+        const related = migrationLinks.find((item) => item.id === clicked.value);
+        if (related) return related.run();
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"
@@ -2767,6 +2816,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
+          case "release-native":
+            release?.();
+            return;
+          case "export-markdown":
+            if (exports) void threadExport.download(threadRef);
+            return;
+          case "migrate-thread":
+            migrate?.();
+            return;
+          case "export-codex-copy":
+            if (exports?.expectedLastRunId) {
+              threadExport.confirmCopy({
+                ref: threadRef,
+                ...exports,
+                expectedLastRunId: exports.expectedLastRunId,
+              });
+            }
+            return;
           case "filter-by-project":
             if (threadProjectGroup) {
               setProjectScopeKeys(
@@ -3806,6 +3873,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
+      {threadExport.dialog}
+      {nativeHandoff.dialog}
+      {sessions.dialog}
     </SidebarFolderDrop>
   );
 }

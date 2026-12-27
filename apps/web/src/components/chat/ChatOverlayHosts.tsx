@@ -3,6 +3,7 @@ import type {
   EnvironmentId,
   MessageId,
   OrchestrationV2ThreadProjection,
+  RunId,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -12,11 +13,13 @@ import { T, Var } from "gt-react";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { DeviceSetup } from "../device/DeviceSetup";
 import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
 import {
   AlertDialog,
+  AlertDialogAction,
   AlertDialogClose,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -31,6 +34,8 @@ import { findRevertCheckpoint } from "../../session-logic";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { registerThreadOverlay } from "./threadOverlayRetention";
+import { useComposerSendHeld, usePreparingComposerImages } from "./preparingComposerImages";
+import { pendingDraftWork } from "./pendingDraftWork";
 
 /**
  * Open state for overlays the chat view hosts. It lives in atoms rather than
@@ -196,12 +201,176 @@ export function BranchRestoreConfirmHost(props: {
   );
 }
 
+export interface PendingEdit {
+  readonly messageId: MessageId;
+  readonly runId: RunId;
+  readonly expectedLastRunId?: RunId;
+}
+
+export type EditMode = "fork" | "worktree" | "rollback";
+
+const editFromHereAtom = makeThreadOverlayAtom<
+  PendingEdit & { rollbackAvailable?: boolean; confirmRollback?: boolean }
+>("edit-from-here");
+
+export function openEditFromHere(
+  threadKey: string,
+  pending: PendingEdit,
+  checkRollback: (lastRunId: RunId) => Promise<boolean>,
+): void {
+  const entry = { threadKey, value: pending };
+  appAtomRegistry.set(editFromHereAtom, entry);
+  if (!pending.expectedLastRunId) return;
+  void checkRollback(pending.expectedLastRunId).then((available) => {
+    if (available && appAtomRegistry.get(editFromHereAtom) === entry) {
+      appAtomRegistry.set(editFromHereAtom, {
+        threadKey,
+        value: { ...pending, rollbackAvailable: true },
+      });
+    }
+  });
+}
+
+export function EditFromHereConfirmHost(props: {
+  readonly threadKey: string;
+  readonly threadRef: ScopedThreadRef;
+  readonly rollbackBlocked: boolean;
+  readonly editableRuns: ReadonlyMap<MessageId, PendingEdit> | undefined;
+  readonly canCreateWorktree: boolean;
+  readonly onConfirm: (pending: PendingEdit, mode: EditMode) => void;
+}) {
+  const pending = useThreadOverlay(editFromHereAtom, props.threadKey);
+  const current = pending && props.editableRuns?.get(pending.messageId);
+  const allowed = pending !== null && current?.runId === pending.runId;
+  const hasDraft = useComposerDraftStore((store) => {
+    if (!pending) return false;
+    const draft = store.getComposerDraft(props.threadRef);
+    return Boolean(draft?.prompt) || composerDraftHasUserContent(draft);
+  });
+  const held = useComposerSendHeld(props.threadKey);
+  const preparing = usePreparingComposerImages(props.threadKey);
+  const blocked =
+    hasDraft ||
+    props.rollbackBlocked ||
+    held ||
+    preparing.length > 0 ||
+    pendingDraftWork.has(props.threadKey);
+  const canRollback =
+    allowed &&
+    pending.rollbackAvailable === true &&
+    pending.expectedLastRunId !== undefined &&
+    current.expectedLastRunId === pending.expectedLastRunId &&
+    !blocked;
+  const confirm = (mode: EditMode) => {
+    if (
+      !allowed ||
+      appAtomRegistry.get(editFromHereAtom)?.value !== pending ||
+      (mode === "worktree" && !props.canCreateWorktree)
+    )
+      return;
+    if (mode === "rollback") {
+      if (!canRollback) return;
+      if (!pending.confirmRollback) {
+        appAtomRegistry.set(editFromHereAtom, {
+          threadKey: props.threadKey,
+          value: { ...pending, confirmRollback: true },
+        });
+        return;
+      }
+    }
+    closeThreadOverlay(editFromHereAtom);
+    props.onConfirm(pending, mode);
+  };
+  return (
+    <AlertDialog
+      open={pending !== null}
+      onOpenChange={(open) => {
+        if (!open) closeThreadOverlay(editFromHereAtom);
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {pending?.confirmRollback ? <T>Rewind this thread?</T> : <T>Edit from here?</T>}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {pending?.confirmRollback ? (
+              <T>
+                This removes the selected message and all later history from this thread. Files stay
+                unchanged. The message and attachments will return to the composer without sending.
+              </T>
+            ) : (
+              <T>
+                Start a new thread with the history before this message. Your message and
+                attachments will be ready to edit without sending. The original thread and files
+                stay unchanged.
+              </T>
+            )}
+          </AlertDialogDescription>
+          {pending?.rollbackAvailable && !pending.confirmRollback && (
+            <div>
+              <Button
+                variant="destructive-outline"
+                disabled={!canRollback}
+                onClick={() => confirm("rollback")}
+              >
+                <T>Rewind this thread</T>
+              </Button>
+            </div>
+          )}
+          {pending?.rollbackAvailable && !canRollback && (
+            <p className="text-sm text-muted-foreground">
+              {blocked ? (
+                <T>Clear your draft and pending messages before rewinding.</T>
+              ) : (
+                <T>The thread changed. Reopen this message to try again.</T>
+              )}
+            </p>
+          )}
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" />}>
+            <T>Cancel</T>
+          </AlertDialogClose>
+          {pending?.confirmRollback ? (
+            <Button
+              variant="destructive"
+              disabled={!canRollback}
+              onClick={() => confirm("rollback")}
+            >
+              <T>Remove history and edit</T>
+            </Button>
+          ) : (
+            <>
+              {props.canCreateWorktree && (
+                <Button variant="outline" disabled={!allowed} onClick={() => confirm("worktree")}>
+                  <T>New worktree</T>
+                </Button>
+              )}
+              <AlertDialogAction disabled={!allowed} onClick={() => confirm("fork")}>
+                <T>Edit in new thread</T>
+              </AlertDialogAction>
+            </>
+          )}
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+}
+
 interface PendingRevert {
   readonly turnCount: number;
   readonly messageId: MessageId;
 }
 
 const revertConfirmAtom = makeThreadOverlayAtom<PendingRevert>("revert-confirm");
+
+export function closeThreadHistoryDialogs(threadKey: string) {
+  if (appAtomRegistry.get(editFromHereAtom)?.threadKey === threadKey)
+    closeThreadOverlay(editFromHereAtom);
+  if (appAtomRegistry.get(revertConfirmAtom)?.threadKey === threadKey)
+    closeThreadOverlay(revertConfirmAtom);
+}
 
 export function openRevertConfirm(threadKey: string, pending: PendingRevert): void {
   appAtomRegistry.set(revertConfirmAtom, { threadKey, value: pending });

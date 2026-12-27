@@ -114,6 +114,11 @@ const makeServerConfig = (
   supportsIssues = false,
   maxUploadBytes?: number,
   settings: Partial<ServerConfig["settings"]> = {},
+  editFromHere = false,
+  conversationRollback = false,
+  threadExport = false,
+  agentSessions = false,
+  nativeSessionHandoff = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -121,6 +126,11 @@ const makeServerConfig = (
       capabilities: {
         ...descriptor.capabilities,
         issues: supportsIssues,
+        ...(editFromHere ? { editFromHere } : {}),
+        ...(conversationRollback ? { conversationRollback } : {}),
+        ...(threadExport ? { threadExport } : {}),
+        ...(agentSessions ? { agentSessions } : {}),
+        ...(nativeSessionHandoff ? { nativeSessionHandoff } : {}),
         ...(maxUploadBytes === undefined ? {} : { fileAttachments: { maxUploadBytes } }),
       },
     },
@@ -250,6 +260,8 @@ export interface FakeThread {
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+  readonly activeProviderThreadId?: OrchestrationV2ThreadShell["activeProviderThreadId"];
+  readonly nativeHandoffId?: string | null;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
@@ -340,7 +352,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     interactionMode: "default",
     branch: "main",
     worktreePath: thread.worktreePath ?? null,
-    activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
+    activeProviderThreadId:
+      thread.activeProviderThreadId ?? thread.providerThreads?.[0]?.id ?? null,
+    ...(thread.nativeHandoffId !== undefined ? { nativeHandoffId: thread.nativeHandoffId } : {}),
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
@@ -394,6 +408,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       branch: shell.branch,
       worktreePath: shell.worktreePath,
       activeProviderThreadId: shell.activeProviderThreadId,
+      ...(shell.nativeHandoffId !== undefined ? { nativeHandoffId: shell.nativeHandoffId } : {}),
       lineage: shell.lineage,
       forkedFrom: null,
       createdBy: shell.createdBy,
@@ -478,6 +493,8 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
+        if (command.type === "thread.rollback.check")
+          return Effect.succeed({ sequence, available: true });
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {
@@ -632,6 +649,11 @@ export function installFakeEnvironment(
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly maxUploadBytes?: number;
+    readonly editFromHere?: boolean;
+    readonly conversationRollback?: boolean;
+    readonly threadExport?: boolean;
+    readonly agentSessions?: boolean;
+    readonly nativeSessionHandoff?: boolean;
     readonly settings?: Partial<ServerConfig["settings"]>;
   },
 ): Disposable {
@@ -642,6 +664,11 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.maxUploadBytes,
       options?.settings,
+      options?.editFromHere,
+      options?.conversationRollback,
+      options?.threadExport,
+      options?.agentSessions,
+      options?.nativeSessionHandoff,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
@@ -728,7 +755,7 @@ export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
 
 export async function emitThreadShell(thread: FakeThread): Promise<void> {
   if (!shellSubscriber) throw new Error("No shell subscription");
-  threads = [...threads, thread];
+  threads = [...threads.filter((existing) => existing.id !== thread.id), thread];
   await Effect.runPromise(
     Queue.offer(shellSubscriber, {
       kind: "thread.updated",

@@ -11,6 +11,7 @@ import type {
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveProviderInstanceDisplayName as agentName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
+  type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -65,10 +66,8 @@ import {
   welcomeImportSelectionKey,
 } from "../../onboarding/welcomeState";
 import { newProjectId, randomUUID } from "../../lib/utils";
-import { agentSessionImport } from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import {
@@ -103,6 +102,22 @@ const SCAN_LIMIT_MESSAGE = msg(
   "Scan limit reached. Some projects or conversations may be missing.",
 );
 
+// T3 project discovery is optional. Ice only scans a specific project on user request.
+interface WelcomeProjectScan {
+  readonly environmentId: EnvironmentId;
+  readonly data: {
+    readonly candidates: ReadonlyArray<AgentSessionProjectCandidate>;
+    readonly truncated?: boolean;
+  } | null;
+  readonly error: string | null;
+  readonly isPending: boolean;
+  readonly refresh: () => void;
+  readonly importThreads: (target: {
+    environmentId: EnvironmentId;
+    input: { projectId: ProjectId; expectedWorkspaceRoot: string };
+  }) => Promise<AtomCommandResult<{ importedCount: number; skippedCount: number }, unknown>>;
+}
+
 /**
  * First-run page for one computer: its agents, the projects found in agent history, and the
  * phone app. Every part is optional except one ready agent to start chatting.
@@ -110,8 +125,10 @@ const SCAN_LIMIT_MESSAGE = msg(
 export function WelcomePage({
   environmentId,
   onDone,
+  projectScan,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly projectScan?: WelcomeProjectScan;
   readonly onDone: (projectRef?: ScopedProjectRef) => void | Promise<void>;
 }) {
   const { environments } = useEnvironments();
@@ -122,7 +139,7 @@ export function WelcomePage({
   const agentReady = useWelcomeAgents(environmentId).readyCount > 0;
   // `t3` on PATH belongs to the primary computer.
   const isPrimary = usePrimaryEnvironmentId() === environmentId;
-  const scans = useProjectScans([environmentId]);
+  const scans = projectScan?.environmentId === environmentId ? [projectScan] : [];
   const [storedSelection, storeSelection] = useLocalStorage(
     welcomeImportSelectionKey(environmentId),
     null,
@@ -731,7 +748,7 @@ function ProjectsSection({
   projectImport,
   isImporting,
 }: {
-  readonly scan: ReturnType<typeof useProjectScans>[number] | undefined;
+  readonly scan: WelcomeProjectScan | undefined;
   readonly projectImport: ReturnType<typeof useProjectImport>;
   readonly isImporting: boolean;
 }) {
@@ -1266,7 +1283,7 @@ function useProjectImport({
   holdPageRef,
   onDone,
 }: {
-  readonly scans: ReturnType<typeof useProjectScans>;
+  readonly scans: readonly WelcomeProjectScan[];
   readonly importSelection: WelcomeImportSelection | null;
   readonly onImportSelectionChange: (next: WelcomeImportSelection) => void;
   readonly isImporting: boolean;
@@ -1282,7 +1299,6 @@ function useProjectImport({
   const writableEnvironments = useEnvironmentsWithScope(scans, AuthOrchestrationOperateScope);
   const gt = useGT();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
-  const importThreads = useAtomCommand(agentSessionImport, { reportFailure: false });
   const importWarningRef = useRef("");
   // Per project, so a retry that skips finished projects still counts their threads.
   const importedThreadsRef = useRef(new Map<string, number>());
@@ -1452,7 +1468,9 @@ function useProjectImport({
           stopForDeniedAccess();
           return false;
         }
-        const threadImportResult = await importThreads({
+        const scan = scans.find((entry) => entry.environmentId === environmentId);
+        if (!scan) continue;
+        const threadImportResult = await scan.importThreads({
           environmentId,
           input: { projectId, expectedWorkspaceRoot: candidate.path },
         });

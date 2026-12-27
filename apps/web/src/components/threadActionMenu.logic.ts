@@ -24,6 +24,12 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "export-markdown"
+  | "export-codex-copy"
+  | "release-native"
+  | "migrate-thread"
+  | "cancel-migration"
+  | `migration-link:${number}`
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -95,6 +101,14 @@ export function buildDraftActionMenuItems(
 
 export interface ThreadActionMenuState {
   readonly canOperate: boolean;
+  readonly canExportMarkdown?: boolean;
+  readonly canExportCodexCopy?: boolean;
+  readonly canReleaseNative?: boolean;
+  readonly canMigrate?: boolean;
+  readonly migrationLinks?: readonly {
+    id: "cancel-migration" | `migration-link:${number}`;
+    label: string;
+  }[];
   readonly canFind?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
@@ -127,12 +141,14 @@ export interface ThreadActionMenuState {
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
+  if (action === "cancel-migration" || action.startsWith("migration-link:")) return false;
   return ![
     "find",
     "new-thread-on-branch",
     "project-settings",
     "mark-unread",
     "share-guest",
+    "export-markdown",
     "copy",
     "copy-path",
     "copy-branch",
@@ -222,6 +238,43 @@ export function buildThreadActionMenuItems(
     { id: "mark-unread", label: resolve(msg("Mark unread")), icon: "mail-open" },
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
+      : []),
+    ...(state.canExportMarkdown
+      ? [
+          {
+            id: "export-markdown" as const,
+            label: resolve(msg("Export Markdown")),
+            icon: "download",
+          },
+        ]
+      : []),
+    ...(state.canOperate && state.canReleaseNative
+      ? [
+          {
+            id: "release-native" as const,
+            label: resolve(msg("Continue in Codex")),
+            icon: "arrow-right-left",
+          },
+        ]
+      : []),
+    ...(state.canOperate && state.canExportCodexCopy
+      ? [
+          {
+            id: "export-codex-copy" as const,
+            label: resolve(msg("Export as Codex copy")),
+            icon: "copy",
+          },
+        ]
+      : []),
+    ...(state.migrationLinks ?? []).map(({ id, label }) => ({ id, label })),
+    ...(state.canOperate && state.canMigrate
+      ? [
+          {
+            id: "migrate-thread" as const,
+            label: resolve(msg("Migrate to another environment (Experimental)")),
+            icon: "arrow-right-left",
+          },
+        ]
       : []),
     ...(state.projectFilter
       ? [

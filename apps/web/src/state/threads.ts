@@ -1,7 +1,11 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
+import {
+  arrayElementsEqual,
+  threadKey,
+  parseThreadKey,
+} from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -12,12 +16,18 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ThreadId,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 
@@ -32,6 +42,7 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
+  (registry, ref) => registry.get(nativeHandoffAtom(ref)) !== null,
 );
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
@@ -42,6 +53,42 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
+
+// The RPC reply and the two projection streams can arrive in any order.
+type NativeTransfer = "releasing" | "reclaiming" | { readonly handoffId: string };
+const nativeTransfer = Atom.family((key: string) =>
+  Atom.make<NativeTransfer | null>(null).pipe(Atom.withLabel(`native-transfer:${key}`)),
+);
+const handoffFamily = Atom.family((key: string) => {
+  const ref = parseThreadKey(key);
+  return Atom.make((get) => {
+    const shell = get(environmentThreadShells.threadShellAtom(ref))?.source.nativeHandoffId;
+    const detail = get(environmentThreadDetails.quietThreadAtom(ref))?.projection.thread
+      .nativeHandoffId;
+    const local = get(nativeTransfer(key));
+    const projected = shell ?? detail;
+    if (projected == null && !local) return null;
+    return {
+      id: projected ?? (typeof local === "object" ? local?.handoffId : null),
+      conflicting: shell != null && detail != null && shell !== detail,
+      acknowledged: projected != null && typeof local === "object" && local !== null,
+      busy: typeof local === "string",
+    };
+  }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`native-handoff:${key}`));
+});
+const nativeHandoffAtom = (ref: ScopedThreadRef) => handoffFamily(threadKey(ref));
+const noHandoff = Atom.make(null);
+export function useNativeHandoff(ref: ScopedThreadRef | null) {
+  return useAtomValue(ref ? nativeHandoffAtom(ref) : noHandoff);
+}
+export const readNativeHandoff = (ref: ScopedThreadRef) =>
+  appAtomRegistry.get(nativeHandoffAtom(ref));
+export function setNativeTransfer(ref: ScopedThreadRef, transfer: NativeTransfer | null) {
+  appAtomRegistry.set(nativeTransfer(threadKey(ref)), transfer);
+}
+export function refreshThreadDetail(ref: ScopedThreadRef) {
+  appAtomRegistry.refresh(environmentThreads.stateAtom(ref.environmentId, ref.threadId));
+}
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,

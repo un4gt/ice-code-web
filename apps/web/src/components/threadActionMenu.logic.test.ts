@@ -26,6 +26,29 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("offers migration independently from Markdown to an authorized operator only", () => {
+    for (const canOperate of [true, false]) {
+      const items = buildThreadActionMenuItems({ ...baseState, canOperate, canMigrate: true });
+      expect(items.some((item) => item.id === "migrate-thread")).toBe(canOperate);
+    }
+  });
+  it("keeps Markdown available with read access alone and hides native exports without a verified head", () => {
+    const menu = (canOperate: boolean, canExportMarkdown: boolean, canExportCodexCopy: boolean) =>
+      buildThreadActionMenuItems({
+        ...baseState,
+        canOperate,
+        canExportMarkdown,
+        canExportCodexCopy,
+      }).filter((item) => item.id.startsWith("export-"));
+    expect(menu(true, false, false)).toEqual([]);
+    expect(menu(false, true, true)).toEqual([expect.objectContaining({ id: "export-markdown" })]);
+    expect(menu(false, true, false)[0]?.disabled).not.toBe(true);
+    expect(menu(true, true, false).map((item) => item.id)).toEqual(["export-markdown"]);
+    expect(menu(true, true, true).map((item) => item.id)).toEqual([
+      "export-markdown",
+      "export-codex-copy",
+    ]);
+  });
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

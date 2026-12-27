@@ -476,7 +476,14 @@ export function showContextMenuFallback<T extends string>(
         }
 
         const label = document.createElement("span");
-        label.className = "min-w-0 flex-1 truncate";
+        if (item.id === "migrate-thread") {
+          // Keep the experimental notice visible even when the translated label spans two lines.
+          menu.style.width = "max-content";
+          menu.style.maxWidth = "min(24rem, calc(100vw - 0.5rem))";
+          label.className = "min-w-0 flex-1 wrap-anywhere whitespace-normal";
+        } else {
+          label.className = "min-w-0 flex-1 truncate";
+        }
         label.textContent = item.label;
         button.appendChild(label);
 
