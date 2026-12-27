@@ -19,6 +19,14 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.agentSessionsScan]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsImport]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsReleaseNative]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsReclaimNative]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsPrepareMigration]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsPreflightMigration]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentSessionsMigrationReady]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.exportCodexCopy]: AuthOrchestrationOperateScope,
   [WS_METHODS.workspaceSaveFile]: AuthFilesystemWriteScope,
   [WS_METHODS.terminalOpen]: AuthTerminalOperateScope,
   [WS_METHODS.terminalWrite]: AuthTerminalOperateScope,
@@ -111,6 +119,25 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   if (
+    method === WS_METHODS.agentSessionsScan ||
+    method === WS_METHODS.agentSessionsImport ||
+    method === WS_METHODS.agentSessionsReleaseNative ||
+    method === WS_METHODS.agentSessionsReclaimNative
+  )
+    return [
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+      AuthProvidersManageScope,
+      AuthFilesystemReadScope,
+    ];
+  if (
+    method === ORCHESTRATION_V2_WS_METHODS.exportCodexCopy ||
+    method === WS_METHODS.agentSessionsPrepareMigration ||
+    method === WS_METHODS.agentSessionsMigrationReady ||
+    method === WS_METHODS.agentSessionsPreflightMigration
+  )
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+  if (
     method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
     method === ORCHESTRATION_V2_WS_METHODS.launchThread
   ) {
@@ -126,7 +153,12 @@ export function clientRpcRequiredScopes(
       payload?.workspaceStrategy?.type === "worktree"
     )
       return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
-    if (fork) return [AuthOrchestrationOperateScope];
+    if (
+      fork ||
+      (method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+        (payload?.type === "thread.rollback" || payload?.type === "thread.rollback.check"))
+    )
+      return [AuthOrchestrationOperateScope];
   }
   if (method === WS_METHODS.workspaceSaveFile)
     return [AuthFilesystemReadScope, AuthFilesystemWriteScope];

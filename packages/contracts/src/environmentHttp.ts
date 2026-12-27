@@ -8,6 +8,11 @@ import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import {
+  AgentSessionAcceptMigrationInput,
+  AgentSessionImportResult,
+  AgentSessionMigrationError,
+} from "./agentSessions.ts";
 
 import {
   AuthAccessTokenResult,
@@ -780,6 +785,16 @@ const EnvironmentOrchestrationThreadHistoryErrors = [
 
 class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
   .add(
+    HttpApiEndpoint.post("acceptMigration", "/api/orchestration/session-migrations", {
+      headers: OrchestrationProtocolHeaders,
+      payload: AgentSessionAcceptMigrationInput,
+      success: AgentSessionImportResult,
+      error: ([400, 401, 403, 413, 422, 503] as const).map((httpApiStatus) =>
+        AgentSessionMigrationError.annotate({ httpApiStatus }),
+      ),
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.get("shellSnapshot", "/api/orchestration/shell", {
       headers: OrchestrationProtocolHeaders,
       query: EnvironmentOrchestrationShellSnapshotQuery,
@@ -793,6 +808,14 @@ class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
       params: EnvironmentOrchestrationThreadSnapshotParams,
       success: OrchestrationV2ThreadDetailSnapshot,
       error: EnvironmentOrchestrationThreadSnapshotErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("threadMarkdown", "/api/orchestration/threads/:threadId/export.md", {
+      headers: OrchestrationProtocolHeaders,
+      params: EnvironmentOrchestrationThreadSnapshotParams,
+      success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/markdown" })),
+      error: [EnvironmentRequestInvalidError, ...EnvironmentOrchestrationThreadSnapshotErrors],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

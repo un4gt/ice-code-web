@@ -145,6 +145,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   serverResolvedCommandContext: Schema.optionalKey(Schema.Boolean),
   threadStop: Schema.optionalKey(Schema.Boolean),
   threadFork: Schema.optionalKey(Schema.Boolean),
+  editFromHere: Schema.optionalKey(Schema.Boolean),
+  conversationRollback: Schema.optionalKey(Schema.Boolean),
+  threadExport: Schema.optionalKey(Schema.Boolean),
+  agentSessions: Schema.optionalKey(Schema.Boolean),
+  agentSessionMigrationPreflight: Schema.optionalKey(Schema.Boolean),
+  nativeSessionHandoff: Schema.optionalKey(Schema.Boolean),
   worktreeLaunch: Schema.optionalKey(Schema.Boolean),
   /** Absent on older servers and on Windows hosts, which cannot stop a discovered server. */
   localServerStop: Schema.optionalKey(Schema.Boolean),

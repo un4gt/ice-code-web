@@ -2,6 +2,8 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  WS_METHODS,
+  type AgentSessionAcceptMigrationInput,
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
@@ -33,9 +35,14 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
-import { EnvironmentRpcUnavailableError, request } from "../rpc/client.ts";
+import { EnvironmentRpcUnavailableError, getInitialServerConfig, request } from "../rpc/client.ts";
 import type { EnvironmentShellState } from "./shell.ts";
-import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import { createCommandPermissions } from "./commandPermissions.ts";
+import { postSessionMigration } from "./sessionMigrationHttp.ts";
+import {
+  fetchEnvironmentThreadTranscript,
+  fetchEnvironmentThreadMarkdown,
+} from "./threadTranscriptHttp.ts";
 
 export function createOrchestrationEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
@@ -83,6 +90,23 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       return Math.max(-1, ...input.threadIds.map((threadId) => removedAt.get(threadId) ?? -1));
     });
   };
+  const httpConnection = Effect.fn("orchestration.httpConnection")(function* () {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+    if (Option.isNone(prepared)) {
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        ...translatableMessage(msg("The source environment is not connected.")),
+      });
+    }
+    return {
+      prepared: prepared.value,
+      signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
+      remoteAuthorization: yield* Effect.serviceOption(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+      ),
+    };
+  });
   return {
     threadTitles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
@@ -127,23 +151,59 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       execute: Effect.fn("orchestration.execute")(function* (input: {
         readonly threadId: ThreadId;
       }) {
-        const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-        const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-        if (Option.isNone(prepared)) {
-          return yield* new EnvironmentRpcUnavailableError({
-            environmentId: supervisor.target.environmentId,
-            ...translatableMessage(msg("The source environment is not connected.")),
-          });
-        }
         return yield* fetchEnvironmentThreadTranscript({
-          prepared: prepared.value,
+          ...(yield* httpConnection()),
           threadId: input.threadId,
-          signer: yield* Effect.serviceOption(ManagedRelayDpopSigner.ManagedRelayDpopSigner),
-          remoteAuthorization: yield* Effect.serviceOption(
-            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
-          ),
         });
       }),
+    }),
+    exportMarkdown: createEnvironmentCommand(runtime, {
+      label: "environment-data:orchestration:export-markdown",
+      execute: Effect.fn("orchestration.exportMarkdown")(function* (input: {
+        readonly threadId: ThreadId;
+      }) {
+        const config = yield* getInitialServerConfig();
+        if (config.environment.capabilities.threadExport !== true) {
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId: config.environment.environmentId,
+            ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+          });
+        }
+        return yield* fetchEnvironmentThreadMarkdown({
+          ...(yield* httpConnection()),
+          threadId: input.threadId,
+        });
+      }),
+    }),
+    acceptMigration: createEnvironmentCommand(runtime, {
+      label: "environment-data:orchestration:accept-migration",
+      execute: Effect.fn("orchestration.acceptMigration")(function* (
+        payload: AgentSessionAcceptMigrationInput,
+        registry,
+        environmentId,
+      ) {
+        const config = yield* getInitialServerConfig();
+        if (
+          config.environment.capabilities.agentSessions !== true ||
+          config.environment.capabilities.agentSessionMigrationPreflight !== true ||
+          payload.expectedTarget.environmentId !== environmentId ||
+          payload.expectedTarget.projectId !== payload.projectId
+        ) {
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId,
+            ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+          });
+        }
+        yield* createCommandPermissions(
+          runtime,
+          WS_METHODS.agentSessionsPreflightMigration,
+        ).authorize(registry, environmentId);
+        return yield* postSessionMigration(yield* httpConnection(), payload);
+      }),
+    }),
+    exportCodexCopy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:export-codex-copy",
+      tag: ORCHESTRATION_V2_WS_METHODS.exportCodexCopy,
     }),
     v2: {
       dispatchCommand: createEnvironmentRpcCommand(runtime, {

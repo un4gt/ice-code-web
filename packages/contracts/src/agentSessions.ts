@@ -1,5 +1,13 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  EnvironmentId,
+  NonNegativeInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
@@ -20,7 +28,7 @@ export const AgentSessionImportSource = Schema.Struct({
 });
 export type AgentSessionImportSource = typeof AgentSessionImportSource.Type;
 
-export const AgentSessionScanInput = Schema.Struct({});
+export const AgentSessionScanInput = Schema.Struct({ projectId: ProjectId });
 export type AgentSessionScanInput = typeof AgentSessionScanInput.Type;
 
 export const AgentSessionProjectGit = Schema.Struct({
@@ -41,16 +49,26 @@ export const AgentSessionProjectCandidate = Schema.Struct({
 });
 export type AgentSessionProjectCandidate = typeof AgentSessionProjectCandidate.Type;
 
+export const AgentSessionCandidate = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  instanceId: ProviderInstanceId,
+  title: Schema.String,
+  updatedAt: IsoDateTime,
+  cwd: Schema.String,
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+});
+export type AgentSessionCandidate = typeof AgentSessionCandidate.Type;
+
 export const AgentSessionScanResult = Schema.Struct({
-  candidates: Schema.Array(AgentSessionProjectCandidate),
+  candidates: Schema.Array(AgentSessionCandidate),
+  warnings: Schema.Array(Schema.String),
   scannedAt: IsoDateTime,
-  truncated: Schema.optional(Schema.Boolean),
 });
 export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
-  expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  candidateId: TrimmedNonEmptyString,
 });
 export type AgentSessionImportInput = typeof AgentSessionImportInput.Type;
 
@@ -73,10 +91,71 @@ export class AgentSessionImportProjectChangedError extends Schema.TaggedError<Ag
 }
 
 export const AgentSessionImportResult = Schema.Struct({
-  importedCount: NonNegativeInt,
-  skippedCount: NonNegativeInt,
+  threadId: ThreadId,
+  alreadyImported: Schema.Boolean,
+  omitted: NonNegativeInt,
 });
 export type AgentSessionImportResult = typeof AgentSessionImportResult.Type;
+
+export const AgentSessionReleaseNativeInput = Schema.Struct({
+  threadId: ThreadId,
+  expectedLastRunId: RunId.check(Schema.isUUID()),
+});
+export const AgentSessionReleaseNativeResult = Schema.Struct({
+  nativeId: Schema.String.check(Schema.isUUID()),
+  cwd: Schema.NonEmptyString,
+  handoffId: Schema.String.check(Schema.isUUID()),
+});
+export const AgentSessionReclaimNativeInput = Schema.Struct({
+  threadId: ThreadId,
+  handoffId: AgentSessionReleaseNativeResult.fields.handoffId,
+});
+export const AgentSessionReclaimNativeResult = Schema.Struct({
+  addedTurns: NonNegativeInt,
+});
+
+export const AgentSessionPrepareMigrationInput = Schema.Struct({
+  threadId: ThreadId,
+  expectedLastRunId: RunId.check(Schema.isUUID()),
+  includeMetadata: Schema.Literal(true),
+});
+const MigrationProvider = {
+  model: Schema.Struct({ instanceId: ProviderInstanceId, model: TrimmedNonEmptyString }),
+  driver: Schema.Literals(["codex", "claude", "opencode", "pi", "antigravity"]),
+};
+export const AgentSessionMigrationProbe = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  lastRunId: RunId.check(Schema.isUUID()),
+  ...MigrationProvider,
+});
+export type AgentSessionMigrationProbe = typeof AgentSessionMigrationProbe.Type;
+export const AgentSessionMigrationTarget = Schema.Struct({
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  projectRoot: Schema.NonEmptyString,
+  ...MigrationProvider,
+});
+export type AgentSessionMigrationTarget = typeof AgentSessionMigrationTarget.Type;
+export const AgentSessionMigrationPreview = Schema.Struct({
+  target: AgentSessionMigrationTarget,
+  existing: Schema.NullOr(AgentSessionImportResult),
+});
+export type AgentSessionMigrationPreview = typeof AgentSessionMigrationPreview.Type;
+export const AgentSessionMigrationReadyInput = Schema.Struct({ probe: AgentSessionMigrationProbe });
+export const AgentSessionPreflightMigrationInput = Schema.Struct({
+  projectId: ProjectId,
+  probe: AgentSessionMigrationProbe,
+});
+export const AgentSessionMigration = Schema.Record(Schema.String, Schema.Json);
+export type AgentSessionMigration = typeof AgentSessionMigration.Type;
+export const AgentSessionAcceptMigrationInput = Schema.Struct({
+  projectId: ProjectId,
+  migration: AgentSessionMigration,
+  expectedTarget: AgentSessionMigrationTarget,
+});
+export type AgentSessionAcceptMigrationInput = typeof AgentSessionAcceptMigrationInput.Type;
+export const AgentSessionMigrationError = Schema.Struct({ error: Schema.String });
 
 export class AgentSessionScanError extends Schema.TaggedError<AgentSessionScanError>()(
   "AgentSessionScanError",

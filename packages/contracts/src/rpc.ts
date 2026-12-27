@@ -114,6 +114,15 @@ import {
 } from "./workspaceFolders.ts";
 import {
   AgentSessionImportInput,
+  AgentSessionPrepareMigrationInput,
+  AgentSessionPreflightMigrationInput,
+  AgentSessionMigrationPreview,
+  AgentSessionMigrationReadyInput,
+  AgentSessionReleaseNativeInput,
+  AgentSessionReleaseNativeResult,
+  AgentSessionReclaimNativeInput,
+  AgentSessionReclaimNativeResult,
+  AgentSessionMigration,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionImportResult,
@@ -501,6 +510,11 @@ export const WS_METHODS = {
   filesystemGetMetadata: "filesystem.getMetadata",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  agentSessionsPrepareMigration: "agentSessions.prepareMigration",
+  agentSessionsPreflightMigration: "agentSessions.preflightMigration",
+  agentSessionsMigrationReady: "agentSessions.migrationReady",
+  agentSessionsReleaseNative: "agentSessions.releaseNative",
+  agentSessionsReclaimNative: "agentSessions.reclaimNative",
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -1734,10 +1748,19 @@ const WsWorkspaceAddTaskFolderRepositoryRpc = Rpc.make(
   },
 );
 
+const AgentSessionRequestError = Schema.Struct({
+  message: Schema.String,
+  retryable: Schema.optionalKey(Schema.Boolean),
+});
+
 const WsAgentSessionsScanRpc = Rpc.make(WS_METHODS.agentSessionsScan, {
   payload: AgentSessionScanInput,
   success: AgentSessionScanResult,
-  error: Schema.Union([AgentSessionScanError, EnvironmentAuthorizationError]),
+  error: Schema.Union([
+    AgentSessionScanError,
+    EnvironmentAuthorizationError,
+    AgentSessionRequestError,
+  ]),
 });
 
 const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
@@ -1748,7 +1771,36 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
     AgentSessionImportProjectNotFoundError,
     AgentSessionScanError,
     EnvironmentAuthorizationError,
+    AgentSessionRequestError,
   ]),
+});
+
+const WsAgentSessionsPrepareMigrationRpc = Rpc.make(WS_METHODS.agentSessionsPrepareMigration, {
+  payload: AgentSessionPrepareMigrationInput,
+  success: AgentSessionMigration,
+  error: Schema.Union([EnvironmentAuthorizationError, AgentSessionRequestError]),
+});
+
+const WsAgentSessionsPreflightMigrationRpc = Rpc.make(WS_METHODS.agentSessionsPreflightMigration, {
+  payload: AgentSessionPreflightMigrationInput,
+  success: AgentSessionMigrationPreview,
+  error: Schema.Union([EnvironmentAuthorizationError, AgentSessionRequestError]),
+});
+const WsAgentSessionsMigrationReadyRpc = Rpc.make(WS_METHODS.agentSessionsMigrationReady, {
+  payload: AgentSessionMigrationReadyInput,
+  success: Schema.Struct({ ready: Schema.Boolean }),
+  error: Schema.Union([EnvironmentAuthorizationError, AgentSessionRequestError]),
+});
+
+const WsAgentSessionsReleaseNativeRpc = Rpc.make(WS_METHODS.agentSessionsReleaseNative, {
+  payload: AgentSessionReleaseNativeInput,
+  success: AgentSessionReleaseNativeResult,
+  error: Schema.Union([EnvironmentAuthorizationError, AgentSessionRequestError]),
+});
+const WsAgentSessionsReclaimNativeRpc = Rpc.make(WS_METHODS.agentSessionsReclaimNative, {
+  payload: AgentSessionReclaimNativeInput,
+  success: AgentSessionReclaimNativeResult,
+  error: Schema.Union([EnvironmentAuthorizationError, AgentSessionRequestError]),
 });
 
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
@@ -2103,6 +2155,12 @@ const WsSubscribeDeviceStateRpc = Rpc.make(WS_METHODS.subscribeDeviceState, {
   success: DeviceServiceState,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const WsOrchestrationV2ExportCodexCopyRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.exportCodexCopy, {
+  payload: OrchestrationV2RpcSchemas.exportCodexCopy.input,
+  success: OrchestrationV2RpcSchemas.exportCodexCopy.output,
+  error: Schema.Union([EnvironmentAuthorizationError, Schema.Struct({ message: Schema.String })]),
 });
 
 const WsOrchestrationV2DispatchCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
@@ -2572,6 +2630,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemGetMetadataRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsAgentSessionsPrepareMigrationRpc,
+  WsAgentSessionsPreflightMigrationRpc,
+  WsAgentSessionsMigrationReadyRpc,
+  WsAgentSessionsReleaseNativeRpc,
+  WsAgentSessionsReclaimNativeRpc,
   WsAssetsCreateUrlRpc,
   WsAssetsPersistChatAttachmentsRpc,
   WsAttachmentsCreateUploadUrlRpc,
@@ -2637,6 +2700,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationV2DispatchCommandRpc,
+  WsOrchestrationV2ExportCodexCopyRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,

@@ -1,4 +1,7 @@
 import { CommandId, type ModelSelection, type ThreadId } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
+import { translatableMessage } from "../errors/translatable.ts";
+import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -6,6 +9,7 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
   WS_METHODS,
   type EnvironmentId,
+  type ScopedThreadRef,
   type OrchestrationV2ShellSnapshot,
 } from "@t3tools/contracts";
 
@@ -25,6 +29,7 @@ import {
   type InterruptThreadTurnInput,
   type StartThreadTurnInput,
   type ForkThreadFromRunInput,
+  type RollbackThreadInput,
   type UpdateThreadMetadataInput,
   archiveThread,
   closeGuestShare,
@@ -47,6 +52,7 @@ import {
   respondToThreadUserInput,
   dismissThreadUserInput,
   revertThreadCheckpoint,
+  rollbackThread,
   setThreadInteractionMode,
   setThreadRuntimeMode,
   pinThread,
@@ -81,7 +87,21 @@ export type LoadEarlierThreadHistoryInput = {
 export function createThreadEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | SecureRandom.SecureRandom | R, E>,
   snapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
+  handedOff?: (registry: AtomRegistry.AtomRegistry, ref: ScopedThreadRef) => boolean,
 ) {
+  const requireIceWriter = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) =>
+    handedOff?.(registry, { environmentId, threadId })
+      ? Effect.fail(
+          new EnvironmentRpcUnavailableError({
+            environmentId,
+            ...translatableMessage(msg("This thread is read-only in Ice while you work in Codex.")),
+          }),
+        )
+      : Effect.void;
   const scheduler = createAtomCommandScheduler();
   const concurrency = {
     mode: "serial" as const,
@@ -355,8 +375,11 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     startTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:start-turn",
-      execute: (input: StartThreadTurnInput, registry) =>
-        startThreadTurn(input).pipe(provideCommandPermissions(runtime, registry)),
+      execute: (input: StartThreadTurnInput, registry, environmentId) =>
+        requireIceWriter(registry, environmentId, input.threadId).pipe(
+          Effect.andThen(startThreadTurn(input)),
+          provideCommandPermissions(runtime, registry),
+        ),
       scheduler,
       concurrency,
     }),
@@ -386,7 +409,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     revertCheckpoint: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:revert-checkpoint",
-      execute: revertThreadCheckpoint,
+      execute: (input: Parameters<typeof revertThreadCheckpoint>[0], registry, environmentId) =>
+        requireIceWriter(registry, environmentId, input.threadId).pipe(
+          Effect.andThen(revertThreadCheckpoint(input)),
+        ),
       scheduler,
       concurrency,
     }),
@@ -395,6 +421,22 @@ export function createThreadEnvironmentAtoms<R, E>(
       execute: stopThreadSession,
       scheduler,
       concurrency,
+    }),
+    rollback: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:rollback",
+      execute: (input: RollbackThreadInput, registry, environmentId) =>
+        requireIceWriter(registry, environmentId, input.threadId).pipe(
+          Effect.andThen(rollbackThread(input)),
+          provideCommandPermissions(runtime, registry),
+        ),
+      scheduler,
+      concurrency: {
+        mode: "serial",
+        key: (command) =>
+          command.input.type === "thread.rollback.check"
+            ? JSON.stringify([command.environmentId, command.input.threadId, command.input.type])
+            : concurrency.key(command),
+      },
     }),
     forkFromRun: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:fork-from-run",

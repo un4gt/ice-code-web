@@ -201,6 +201,7 @@ export type OrchestrationV2ContextSourcePoint = typeof OrchestrationV2ContextSou
 export const OrchestrationV2ThreadForkSourcePoint = Schema.Union([
   Schema.Struct({ type: Schema.Literal("latest_stable") }),
   Schema.Struct({ type: Schema.Literal("run"), runId: RunId }),
+  Schema.Struct({ type: Schema.Literal("before_run"), runId: RunId }),
   Schema.Struct({ type: Schema.Literal("checkpoint"), checkpointId: CheckpointId }),
 ]);
 export type OrchestrationV2ThreadForkSourcePoint = typeof OrchestrationV2ThreadForkSourcePoint.Type;
@@ -489,6 +490,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
+  nativeHandoffId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
@@ -801,6 +803,9 @@ export const OrchestrationV2Run = Schema.Struct({
   ordinal: PositiveInt,
   /** One-based local history offset for Ice turn diffs, independent of visible ordinals. */
   iceDiffTurnCount: Schema.optionalKey(PositiveInt),
+  iceEditablePrompt: Schema.optionalKey(Schema.Boolean),
+  iceCanRollback: Schema.optionalKey(Schema.Boolean),
+  providerTurnId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   providerThreadId: Schema.NullOr(ProviderThreadId),
@@ -2373,9 +2378,19 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(OrchestrationV2AppThread.fields.forkedFrom),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
+  nativeHandoffId: OrchestrationV2AppThread.fields.nativeHandoffId,
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  importedFrom: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        environmentId: EnvironmentId,
+        threadId: ThreadId,
+        handoffId: TrimmedNonEmptyString,
+      }),
+    ),
+  ),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3695,6 +3710,20 @@ export const OrchestrationV2Command = Schema.Union([
     requestId: RuntimeRequestId,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.rollback.check"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    beforeRunId: RunId,
+    expectedLastRunId: RunId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.rollback"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    beforeRunId: RunId,
+    expectedLastRunId: RunId,
+  }),
+  Schema.Struct({
     type: Schema.Literal("checkpoint.rollback"),
     restoreFiles: Schema.optional(Schema.Boolean),
     commandId: CommandId,
@@ -4026,6 +4055,7 @@ export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalComma
 export type OrchestrationV2ServerCommand = OrchestrationV2Command | OrchestrationV2InternalCommand;
 
 export const ORCHESTRATION_V2_WS_METHODS = {
+  exportCodexCopy: "orchestration.exportCodexCopy",
   dispatchCommand: "orchestration.dispatchCommand",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
@@ -4130,6 +4160,7 @@ export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaun
 
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
+  available: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
 
@@ -4695,6 +4726,16 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
 }
 
 export const OrchestrationV2RpcSchemas = {
+  exportCodexCopy: {
+    input: Schema.Struct({
+      threadId: ThreadId,
+      expectedLastRunId: RunId.check(Schema.isUUID()),
+    }),
+    output: Schema.Struct({
+      nativeId: Schema.String.check(Schema.isUUID()),
+      cwd: Schema.NonEmptyString,
+    }),
+  },
   searchThread: {
     input: OrchestrationV2SearchThreadInput,
     output: OrchestrationV2SearchThreadResult,

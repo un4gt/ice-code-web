@@ -8,6 +8,13 @@ import {
 } from "../errors/translatable.ts";
 import {
   EnvironmentAuthorizationError,
+  AgentSessionImportInput,
+  AgentSessionScanInput,
+  AgentSessionPrepareMigrationInput,
+  AgentSessionMigrationReadyInput,
+  AgentSessionReleaseNativeInput,
+  AgentSessionReclaimNativeInput,
+  AgentSessionPreflightMigrationInput,
   clientRpcRequiredScopes,
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
@@ -61,6 +68,8 @@ const ICE_SUPPORTED_DISPATCH_COMMANDS: ReadonlySet<string> = new Set([
   "runtime-request.respond",
   "thread.model-selection.set",
   "thread.visit",
+  "thread.rollback",
+  "thread.rollback.check",
 ]);
 
 const ICE_SUPPORTED_PROJECT_MUTATIONS: ReadonlySet<string> = new Set([
@@ -83,6 +92,13 @@ export function isSupportedDispatchCommand(commandType: string): boolean {
 }
 
 const isWorktreeStrategy = Schema.is(OrchestrationV2WorktreeStrategy);
+const isSessionScan = Schema.is(AgentSessionScanInput);
+const isSessionImport = Schema.is(AgentSessionImportInput);
+const isPrepareMigration = Schema.is(AgentSessionPrepareMigrationInput);
+const isPreflight = Schema.is(AgentSessionPreflightMigrationInput);
+const isReadyCheck = Schema.is(AgentSessionMigrationReadyInput);
+const isReleaseNative = Schema.is(AgentSessionReleaseNativeInput);
+const isReclaimNative = Schema.is(AgentSessionReclaimNativeInput);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function isSingleWorktree(value: unknown) {
@@ -116,18 +132,29 @@ function unsupportedWsOperationDetail(tag: string, input: unknown): string | nul
       readonly sideChat?: unknown;
       readonly sourcePoint?: { type?: unknown; runId?: unknown };
       readonly targetThreadId?: unknown;
+      readonly beforeRunId?: unknown;
+      readonly expectedLastRunId?: unknown;
       readonly workspaceStrategy?: unknown;
     } | null;
     if (typeof command?.type !== "string" || !ICE_SUPPORTED_DISPATCH_COMMANDS.has(command.type)) {
       return `Command "${String(command?.type ?? "unknown")}" is not supported by this Ice Code server.`;
     }
+    if (
+      (command.type === "thread.rollback" || command.type === "thread.rollback.check") &&
+      (typeof command.beforeRunId !== "string" ||
+        !uuid.test(command.beforeRunId) ||
+        typeof command.expectedLastRunId !== "string" ||
+        !uuid.test(command.expectedLastRunId) ||
+        "restoreFiles" in command)
+    )
+      return "Unsupported conversation rollback.";
     if (command.type === "thread.fork") {
       const point = command.sourcePoint;
       if (command.sideChat === true) {
         if (point?.type !== "latest_stable" || command.workspaceStrategy !== undefined)
           return "Unsupported side chat fork.";
       } else if (
-        point?.type !== "run" ||
+        (point?.type !== "run" && point?.type !== "before_run") ||
         typeof point.runId !== "string" ||
         !uuid.test(point.runId) ||
         typeof command.targetThreadId !== "string" ||
@@ -352,8 +379,21 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
     (ordinaryFork || tag === ORCHESTRATION_V2_WS_METHODS.launchThread) &&
     "workspaceStrategy" in input &&
     input.workspaceStrategy?.type === "worktree";
+  const rollback =
+    tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    "type" in input &&
+    (input.type === "thread.rollback" || input.type === "thread.rollback.check");
+  const exportCopy = tag === ORCHESTRATION_V2_WS_METHODS.exportCodexCopy;
+  const nativeHandoff =
+    tag === WS_METHODS.agentSessionsReleaseNative || tag === WS_METHODS.agentSessionsReclaimNative;
+  const agentSessions =
+    tag === WS_METHODS.agentSessionsScan ||
+    tag === WS_METHODS.agentSessionsImport ||
+    tag === WS_METHODS.agentSessionsPreflightMigration ||
+    tag === WS_METHODS.agentSessionsMigrationReady ||
+    tag === WS_METHODS.agentSessionsPrepareMigration;
   const capabilities =
-    ordinaryFork || worktree
+    ordinaryFork || worktree || rollback || exportCopy || agentSessions || nativeHandoff
       ? yield* session.initialConfig.pipe(
           Effect.map((config) => config.environment.capabilities),
           Effect.orElseSucceed(() => undefined),
@@ -361,7 +401,26 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
       : undefined;
   if (
     unsupportedWsOperationDetail(tag, input) !== null ||
+    (agentSessions && capabilities?.agentSessions !== true) ||
+    (nativeHandoff && capabilities?.nativeSessionHandoff !== true) ||
+    (tag === WS_METHODS.agentSessionsReleaseNative && !isReleaseNative(input)) ||
+    (tag === WS_METHODS.agentSessionsReclaimNative && !isReclaimNative(input)) ||
+    (tag === WS_METHODS.agentSessionsScan && !isSessionScan(input)) ||
+    (tag === WS_METHODS.agentSessionsImport && !isSessionImport(input)) ||
+    (tag === WS_METHODS.agentSessionsPrepareMigration && !isPrepareMigration(input)) ||
+    (tag === WS_METHODS.agentSessionsPreflightMigration &&
+      (capabilities?.agentSessionMigrationPreflight !== true ||
+        !isPreflight(input) ||
+        input.probe.environmentId === supervisor.target.environmentId)) ||
+    (tag === WS_METHODS.agentSessionsMigrationReady &&
+      (!isReadyCheck(input) || input.probe.environmentId !== supervisor.target.environmentId)) ||
+    (exportCopy &&
+      (capabilities?.threadExport !== true ||
+        !("expectedLastRunId" in input) ||
+        !uuid.test(input.expectedLastRunId))) ||
+    (rollback && capabilities?.conversationRollback !== true) ||
     (ordinaryFork && !capabilities?.threadFork) ||
+    (ordinaryFork && input.sourcePoint.type === "before_run" && !capabilities?.editFromHere) ||
     (worktree && !capabilities?.worktreeLaunch)
   ) {
     return yield* new EnvironmentRpcUnavailableError({

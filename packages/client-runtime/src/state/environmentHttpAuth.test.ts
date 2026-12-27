@@ -38,7 +38,11 @@ import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import { fetchEnvironmentSessionState, sessionDeniesScope } from "./session.ts";
 import { fetchEnvironmentShellSnapshot } from "./shellSnapshotHttp.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
-import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import { postSessionMigration } from "./sessionMigrationHttp.ts";
+import {
+  fetchEnvironmentThreadTranscript,
+  fetchEnvironmentThreadMarkdown,
+} from "./threadTranscriptHttp.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
 import * as BoundedThreadSnapshotHttp from "./boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
@@ -268,6 +272,77 @@ const LOADERS: ReadonlyArray<{
 ];
 
 describe("authenticated environment HTTP requests", () => {
+  it.effect(
+    "posts opaque migration history over the authenticated target HTTP connection, preserving server errors",
+    () =>
+      Effect.gen(function* () {
+        const migration = {
+          version: 3,
+          metadata: {
+            pinnedAt: "2026-12-25T00:00:00Z",
+            pinOrderKey: "a",
+            activeOrderKey: "b",
+            settledAt: "2026-12-24T00:00:00Z",
+            activatedAt: "2026-12-25T00:00:00Z",
+          },
+          messages: Array.from({ length: 8 }, (_, index) => ({
+            role: index % 2 === 0 ? "user" : "assistant",
+            createdAt: "2026-12-25T00:00:00Z",
+            text: "中".repeat(174_700),
+            extra: [true, null, index],
+          })),
+          unknown: { kept: true },
+        };
+        const projectId = ProjectId.make("target-project");
+        const payload = {
+          projectId,
+          migration,
+          expectedTarget: {
+            environmentId: TARGET.environmentId,
+            projectId,
+            projectRoot: "/workspace",
+            driver: "codex" as const,
+            model: { instanceId: v2Projection.thread.providerInstanceId, model: "gpt-5.4" },
+          },
+        };
+        const result = { threadId: "thread-42", alreadyImported: true, omitted: 7 };
+        for (const status of [200, 413, 422, 503]) {
+          const harness = makeHarness(() =>
+            Response.json(status === 200 ? result : { error: "invalid history" }, { status }),
+          );
+          const cookie = status === 413;
+          const connection = cookie
+            ? { ...harness.input, prepared: { ...PREPARED, httpAuthorization: null } }
+            : harness.input;
+          const send = postSessionMigration(connection, payload).pipe(
+            Effect.provide(harness.httpLayer),
+          );
+          if (status === 200) expect(yield* send).toEqual(result);
+          else
+            expect(yield* send.pipe(Effect.flip)).toMatchObject({
+              message: "invalid history",
+              retryable: status === 503,
+            });
+          expect(harness.calls).toHaveLength(1);
+          const call = harness.calls[0]!;
+          const origin = cookie ? PREPARED.httpBaseUrl : CURRENT_ORIGIN;
+          expect(call.url).toBe(origin + "/api/orchestration/session-migrations");
+          expect(call.init.redirect).toBe("error");
+          expect(call.init.method).toBe("POST");
+          const headers = new Headers(call.init.headers);
+          expect(headers.get("content-type")).toContain("application/json");
+          expect(headers.get("x-t3-orchestration-protocol")).toBe("2");
+          if (cookie) {
+            expect(call.init.credentials).toBe("include");
+            expect(headers.has("authorization")).toBe(false);
+          } else {
+            expect(harness.proofs[0]?.url).toBe(call.url);
+            expect(headers.get("authorization")).toBe("DPoP current-token");
+          }
+          expect(yield* Effect.promise(() => new Response(call.init.body).json())).toEqual(payload);
+        }
+      }),
+  );
   it.effect.each(LOADERS)("rejects an invalid $name response", (loader) =>
     Effect.gen(function* () {
       const harness = makeHarness(() => Response.json({}));
@@ -290,6 +365,55 @@ describe("authenticated environment HTTP requests", () => {
         _tag: "RemoteEnvironmentAuthUndeclaredStatusError",
         status: 502,
       });
+    }),
+  );
+
+  it.effect(
+    "downloads Markdown from the source environment with protocol 2, preserving UTF-8 and errors",
+    () =>
+      Effect.gen(function* () {
+        const markdown = "# 会话\r\n\r\n```ts\nconst answer = 42;\n```\n";
+        for (const status of [200, 409, 422, 403]) {
+          const harness = makeHarness(
+            () =>
+              new Response(status === 200 ? markdown : "unavailable", {
+                status,
+                headers: { "content-type": "text/markdown; charset=utf-8" },
+              }),
+          );
+          const load = fetchEnvironmentThreadMarkdown({
+            ...harness.input,
+            threadId: ThreadId.make("thread + 1"),
+          }).pipe(Effect.provide(harness.httpLayer));
+          if (status === 200) expect(yield* load).toEqual(markdown);
+          else expect(yield* load.pipe(Effect.flip)).toMatchObject({ status });
+          expect(harness.calls).toHaveLength(1);
+          const call = harness.calls[0]!;
+          expect(call.url).toBe(
+            CURRENT_ORIGIN + "/api/orchestration/threads/thread%20%2B%201/export.md",
+          );
+          expect(call.init.method).toBe("GET");
+          const headers = new Headers(call.init.headers);
+          expect(headers.get("x-t3-orchestration-protocol")).toBe("2");
+          expect(headers.get("authorization")).toBe("DPoP current-token");
+          expect(harness.proofs[0]?.url).toBe(call.url);
+        }
+      }),
+  );
+
+  it.effect("rejects an HTML sign-in page returned as a successful Markdown download", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness(
+        () =>
+          new Response("<html>Sign in</html>", {
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          }),
+      );
+      const result = yield* fetchEnvironmentThreadMarkdown({
+        ...harness.input,
+        threadId: ThreadId.make("source"),
+      }).pipe(Effect.provide(harness.httpLayer), Effect.exit);
+      expect(result._tag).toBe("Failure");
     }),
   );
 

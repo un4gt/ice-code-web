@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
+  RunId,
   ScheduledTaskId,
   ThreadId,
   type ServerConfig,
@@ -669,6 +670,7 @@ describe("Ice Code WS RPC allowlist", () => {
       WS_METHODS.workspacePreviewFile,
       WS_METHODS.workspaceReferenceFiles,
       WS_METHODS.workspaceSaveFile,
+      ORCHESTRATION_V2_WS_METHODS.exportCodexCopy,
       ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
       ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
       ORCHESTRATION_V2_WS_METHODS.getTurnItem,
@@ -772,6 +774,160 @@ describe("Ice Code WS RPC allowlist", () => {
     }),
   );
 
+  it.effect("checks the current session and Ice run UUID before exporting a Codex copy", () =>
+    Effect.gen(function* () {
+      const { activeSession, supervisor } = yield* makeHarness();
+      const method = ORCHESTRATION_V2_WS_METHODS.exportCodexCopy;
+      const received: unknown[] = [];
+      const client = {
+        [method]: (input: unknown) => {
+          received.push(input);
+          return Effect.succeed({ nativeId: "c7e3de2e-dd39-4c91-b661-46ba0b8ecf65", cwd: "/repo" });
+        },
+      } as unknown as WsRpcProtocolClient;
+      const connect = (threadExport: boolean) =>
+        SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(client),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { threadExport } },
+            } as ServerConfig),
+          }),
+        );
+      const threadId = ThreadId.make("source");
+      const runId = RunId.make("e3fee765-fb14-4148-8622-0e7d0cddac4c");
+      const send = (expectedLastRunId: RunId) =>
+        requestGuarded(method, { threadId, expectedLastRunId }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(RpcPermissionGuard, {
+            authorize: (id, tag, input) => {
+              expect(id).toBe(TARGET.environmentId);
+              expect(clientRpcRequiredScopes(tag, input)).toEqual([
+                "orchestration:operate",
+                "orchestration:read",
+              ]);
+              return Effect.void;
+            },
+          }),
+        );
+      yield* connect(false);
+      expect(yield* send(runId).pipe(Effect.flip)).toMatchObject({
+        _tag: "EnvironmentRpcUnavailableError",
+      });
+      yield* connect(true);
+      expect(yield* send(RunId.make("native-turn")).pipe(Effect.flip)).toMatchObject({
+        _tag: "EnvironmentRpcUnavailableError",
+      });
+      expect(received).toEqual([]);
+      yield* send(runId);
+      expect(received).toEqual([{ threadId, expectedLastRunId: runId }]);
+    }),
+  );
+
+  it.effect(
+    "requires scoped Ice session commands and never accepts migrations through the socket",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const calls: unknown[] = [];
+        const methods = [
+          WS_METHODS.agentSessionsScan,
+          WS_METHODS.agentSessionsImport,
+          WS_METHODS.agentSessionsPrepareMigration,
+          WS_METHODS.agentSessionsPreflightMigration,
+          WS_METHODS.agentSessionsMigrationReady,
+          WS_METHODS.agentSessionsReleaseNative,
+          WS_METHODS.agentSessionsReclaimNative,
+        ] as const;
+        const client = Object.fromEntries(
+          methods.map((tag) => [
+            tag,
+            (input: unknown) => {
+              calls.push([tag, input]);
+              return Effect.succeed({});
+            },
+          ]),
+        ) as unknown as WsRpcProtocolClient;
+        const connect = (
+          agentSessions: boolean,
+          agentSessionMigrationPreflight = false,
+          nativeSessionHandoff = false,
+        ) =>
+          SubscriptionRef.set(
+            activeSession,
+            Option.some({
+              ...session(client),
+              initialConfig: Effect.succeed({
+                environment: {
+                  capabilities: {
+                    agentSessions,
+                    agentSessionMigrationPreflight,
+                    nativeSessionHandoff,
+                  },
+                },
+              } as ServerConfig),
+            }),
+          );
+        const send = (tag: (typeof methods)[number], input: unknown) =>
+          requestGuarded(tag, input as never).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+            Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+          );
+        expect(isSupportedWsOperation("agentSessions.acceptMigration")).toBe(false);
+        const projectId = ProjectId.make("demo");
+        const probe = {
+          environmentId: TARGET.environmentId,
+          threadId: "source",
+          lastRunId: "e3fee765-fb14-4148-8622-0e7d0cddac4c",
+          model: { instanceId: "claude", model: "sonnet" },
+          driver: "claude",
+        };
+        const other = { ...probe, environmentId: "other" };
+        yield* connect(true);
+        expect(
+          yield* send(methods[3], { projectId, probe: other }).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+        for (const [tag, input, legacy] of [
+          [methods[0], { projectId }, {}],
+          [
+            methods[1],
+            { projectId, candidateId: "opaque" },
+            { projectId, expectedWorkspaceRoot: "/folder" },
+          ],
+          [
+            methods[2],
+            { threadId: "source", expectedLastRunId: probe.lastRunId, includeMetadata: true },
+            { threadId: "source", expectedLastRunId: "native", includeMetadata: true },
+          ],
+          [methods[3], { projectId, probe: other }, { projectId, probe }],
+          [methods[4], { probe }, { probe: other }],
+          [
+            methods[5],
+            { threadId: "source", expectedLastRunId: probe.lastRunId },
+            { threadId: "source", expectedLastRunId: "bad" },
+          ],
+          [
+            methods[6],
+            { threadId: "source", handoffId: probe.lastRunId },
+            { threadId: "source", handoffId: "bad" },
+          ],
+        ] as const) {
+          const native = tag === methods[5] || tag === methods[6];
+          yield* connect(native);
+          expect(yield* send(tag, input).pipe(Effect.flip)).toMatchObject({
+            _tag: "EnvironmentRpcUnavailableError",
+          });
+          yield* connect(!native, tag === methods[3], native);
+          expect(yield* send(tag, legacy).pipe(Effect.flip)).toMatchObject({
+            _tag: "EnvironmentRpcUnavailableError",
+          });
+          yield* send(tag, input);
+          expect(calls.splice(0)).toEqual([[tag, input]]);
+        }
+      }),
+  );
+
   it.effect("allows supported assets.createUrl resources and blocks unsupported ones", () =>
     Effect.gen(function* () {
       const { activeSession, supervisor } = yield* makeHarness();
@@ -830,6 +986,15 @@ describe("Ice Code WS RPC allowlist", () => {
         const workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
         const sideChat = { ...fork, sideChat: true, sourcePoint: { type: "latest_stable" } };
         const isolated = { ...fork, workspaceStrategy };
+        const edit = { ...fork, sourcePoint: { ...fork.sourcePoint, type: "before_run" } };
+        const rollback = {
+          type: "thread.rollback",
+          threadId: "source",
+          commandId: "rollback",
+          beforeRunId: fork.sourcePoint.runId,
+          expectedLastRunId: fork.sourcePoint.runId,
+        };
+        const check = { ...rollback, type: "thread.rollback.check" };
         const send = (input: unknown) =>
           request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, input as never).pipe(
             Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
@@ -853,7 +1018,42 @@ describe("Ice Code WS RPC allowlist", () => {
         yield* send(fork).pipe(authorize);
         yield* send(isolated).pipe(authorize);
         yield* launch.pipe(authorize);
+        expect(yield* send(edit).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        yield* connect({ repositoryIdentity: true, editFromHere: true, worktreeLaunch: true });
+        expect(yield* send(edit).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        yield* connect({
+          repositoryIdentity: true,
+          threadFork: true,
+          editFromHere: true,
+          worktreeLaunch: true,
+        });
+        yield* send(edit).pipe(authorize);
+        yield* send({ ...edit, workspaceStrategy }).pipe(authorize);
+        expect(yield* send(rollback).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        expect(yield* send(check).pipe(authorize, Effect.flip)).toMatchObject({
+          _tag: "EnvironmentRpcUnavailableError",
+        });
+        yield* connect({
+          repositoryIdentity: true,
+          conversationRollback: true,
+          threadFork: true,
+          editFromHere: true,
+          worktreeLaunch: true,
+        });
+        yield* send(check).pipe(authorize);
+        yield* send(rollback).pipe(authorize);
         for (const malformed of [
+          { ...rollback, expectedLastRunId: undefined },
+          { ...rollback, beforeRunId: "not-a-run" },
+          { ...rollback, restoreFiles: true },
+          { ...edit, sideChat: true },
+          { ...edit, sourcePoint: { type: "before_run", runId: "invalid" } },
           { ...fork, targetThreadId: "bad" },
           { ...fork, sourcePoint: { type: "run", runId: "provider-id" } },
           { ...sideChat, workspaceStrategy },
@@ -864,7 +1064,10 @@ describe("Ice Code WS RPC allowlist", () => {
             _tag: "EnvironmentRpcUnavailableError",
           });
         }
-        yield* connect({ repositoryIdentity: true, threadFork: true });
+        yield* connect({ repositoryIdentity: true, threadFork: true, editFromHere: true });
+        expect(
+          yield* send({ ...edit, workspaceStrategy }).pipe(authorize, Effect.flip),
+        ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
         expect(yield* send(isolated).pipe(authorize, Effect.flip)).toMatchObject({
           _tag: "EnvironmentRpcUnavailableError",
         });
@@ -880,8 +1083,21 @@ describe("Ice Code WS RPC allowlist", () => {
           ["orchestration:operate"],
           ["orchestration:operate", "source-control:write"],
           ["orchestration:operate", "source-control:write"],
+          ["orchestration:operate"],
+          ["orchestration:operate", "source-control:write"],
+          ["orchestration:operate"],
+          ["orchestration:operate"],
         ]);
-        expect(calls).toEqual([fork, isolated, { workspaceStrategy }, sideChat]);
+        expect(calls).toEqual([
+          fork,
+          isolated,
+          { workspaceStrategy },
+          edit,
+          { ...edit, workspaceStrategy },
+          check,
+          rollback,
+          sideChat,
+        ]);
       }),
   );
 

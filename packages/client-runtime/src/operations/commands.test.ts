@@ -15,6 +15,7 @@ import {
   TurnItemId,
   WS_METHODS,
   OrchestrationV2Command,
+  OrchestrationV2DispatchCommandResult,
   OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadProjection,
   type ProjectMutation,
@@ -47,6 +48,7 @@ import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFix
 import {
   archiveThread,
   forkThreadFromRun,
+  rollbackThread,
   interruptThreadTurn,
   promoteQueuedRun,
   revertThreadCheckpoint,
@@ -56,6 +58,7 @@ import {
 
 const encodeLaunch = Schema.encodeEffect(OrchestrationV2ThreadLaunchInput);
 const encodeCommands = Schema.encodeEffect(Schema.Array(OrchestrationV2Command));
+const decodeDispatchResult = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandResult);
 
 const layerTestRandom = Layer.succeed(
   SecureRandom.SecureRandom,
@@ -132,6 +135,8 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
         capabilities: {
           repositoryIdentity: true,
           threadFork: true,
+          editFromHere: true,
+          conversationRollback: true,
           worktreeLaunch: true,
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
         },
@@ -336,6 +341,31 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("rolls back only conversation history using the confirmed last run", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const input = {
+        commandId: CommandId.make("confirm-rollback"),
+        threadId: v2ThreadId,
+        beforeRunId: RunId.make("1afa9cb8-ba14-4ec6-b344-bc1e63146097"),
+        expectedLastRunId: RunId.make("dee2d207-9d14-4136-8d29-4f431cfabb7c"),
+      };
+      for (const type of ["thread.rollback.check", "thread.rollback"] as const) {
+        yield* rollbackThread({ ...input, type }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+        );
+      }
+      expect(yield* encodeCommands(commands)).toEqual([
+        { type: "thread.rollback.check", ...input },
+        { type: "thread.rollback", ...input },
+      ]);
+      const response = { sequence: 5, available: true };
+      expect(decodeDispatchResult(response)).toEqual(response);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("forks the projected run in place or in a new worktree without sending a message", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
@@ -343,7 +373,12 @@ describe("V2 environment commands", () => {
       const runId = RunId.make("1afa9cb8-ba14-4ec6-b344-bc1e63146097");
       const targetThreadId = ThreadId.make("25715331-b626-4905-91fc-e569fd139cc1");
       const workspaceStrategy = { type: "worktree", baseRef: "HEAD" } as const;
-      for (const extra of [{}, { workspaceStrategy }]) {
+      for (const extra of [
+        {},
+        { workspaceStrategy },
+        { beforeRun: true },
+        { beforeRun: true, workspaceStrategy },
+      ]) {
         yield* forkThreadFromRun({
           sourceThreadId: v2ThreadId,
           targetThreadId,
@@ -363,8 +398,15 @@ describe("V2 environment commands", () => {
         title: "Copy",
       };
       const wireCommands = yield* encodeCommands(commands);
-      expect(wireCommands).toMatchObject([fork, { ...fork, workspaceStrategy }]);
+      const edit = { ...fork, sourcePoint: { type: "before_run", runId } };
+      expect(wireCommands).toMatchObject([
+        fork,
+        { ...fork, workspaceStrategy },
+        edit,
+        { ...edit, workspaceStrategy },
+      ]);
       expect(commands[0]).not.toHaveProperty("workspaceStrategy");
+      expect(wireCommands[2]).not.toHaveProperty("workspaceStrategy");
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

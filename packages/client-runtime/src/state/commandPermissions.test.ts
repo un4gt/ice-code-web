@@ -75,6 +75,75 @@ const setup = Effect.gen(function* () {
 
 describe("command permissions", () => {
   it.effect(
+    "requires provider and filesystem grants for discovery, import and native handoff",
+    () =>
+      Effect.gen(function* () {
+        const registry = yield* setup;
+        const base = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+        const all = [...base, AuthProvidersManageScope, AuthFilesystemReadScope];
+        for (const method of [
+          WS_METHODS.agentSessionsScan,
+          WS_METHODS.agentSessionsImport,
+          WS_METHODS.agentSessionsReleaseNative,
+          WS_METHODS.agentSessionsReclaimNative,
+          WS_METHODS.agentSessionsPrepareMigration,
+          WS_METHODS.agentSessionsPreflightMigration,
+          WS_METHODS.agentSessionsMigrationReady,
+        ] as const) {
+          const command = createCommandPermissions(runtime, method);
+          const required =
+            method === WS_METHODS.agentSessionsScan ||
+            method === WS_METHODS.agentSessionsImport ||
+            method === WS_METHODS.agentSessionsReleaseNative ||
+            method === WS_METHODS.agentSessionsReclaimNative
+              ? all
+              : base;
+          for (const omitted of [null, ...all]) {
+            const scopes = all.filter((s) => s !== omitted);
+            registry.set(
+              sessions(env),
+              AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+            );
+            const allowed = required.every((s) => scopes.includes(s));
+            expect(registry.get(command.permissionAtom(env))).toBe(allowed);
+            if (allowed) yield* command.authorize(registry, env);
+            else
+              expect(yield* command.authorize(registry, env).pipe(Effect.flip)).toMatchObject({
+                requiredPermission: omitted,
+              });
+          }
+        }
+      }),
+  );
+  it.effect("requires both destination grants for a Codex copy and rechecks revocation", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const command = createCommandPermissions(
+        runtime,
+        ORCHESTRATION_V2_WS_METHODS.exportCodexCopy,
+      );
+      for (const scopes of [
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        [AuthOrchestrationReadScope],
+        [AuthOrchestrationOperateScope],
+      ] as const) {
+        registry.set(
+          sessions(env),
+          AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+        );
+        expect(registry.get(command.permissionAtom(env))).toBe(scopes.length === 2);
+        if (scopes.length === 2) yield* command.authorize(registry, env);
+        else
+          expect(yield* command.authorize(registry, env).pipe(Effect.flip)).toMatchObject({
+            requiredScope:
+              scopes[0] === AuthOrchestrationReadScope
+                ? AuthOrchestrationOperateScope
+                : AuthOrchestrationReadScope,
+          });
+      }
+    }),
+  );
+  it.effect(
     "requires the destination's source control grant only for isolated forks and launches",
     () =>
       Effect.gen(function* () {

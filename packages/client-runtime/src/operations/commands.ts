@@ -245,10 +245,17 @@ export interface RevertThreadCheckpointInput extends ThreadCommandInput {
 
 export type StopThreadSessionInput = ThreadCommandInput;
 
+export interface RollbackThreadInput extends ThreadCommandInput {
+  readonly type: "thread.rollback.check" | "thread.rollback";
+  readonly beforeRunId: RunId;
+  readonly expectedLastRunId: RunId;
+}
+
 export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
+  readonly beforeRun?: boolean;
   readonly workspaceStrategy?: OrchestrationV2WorktreeStrategy;
   readonly title?: string;
 }
@@ -1113,6 +1120,18 @@ export const stopThreadSession = Effect.fn("EnvironmentCommands.stopThreadSessio
   return result;
 });
 
+export const rollbackThread = Effect.fn("EnvironmentCommands.rollbackThread")(function* (
+  input: RollbackThreadInput,
+) {
+  return yield* dispatch({
+    type: input.type,
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    beforeRunId: input.beforeRunId,
+    expectedLastRunId: input.expectedLastRunId,
+  });
+});
+
 export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRun")(function* (
   input: ForkThreadFromRunInput,
 ) {
@@ -1123,7 +1142,7 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     creationSource: input.creationSource ?? "web",
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
-    sourcePoint: { type: "run", runId: input.runId },
+    sourcePoint: { type: input.beforeRun ? "before_run" : "run", runId: input.runId },
     ...(input.workspaceStrategy ? { workspaceStrategy: input.workspaceStrategy } : {}),
     ...(input.title === undefined ? {} : { title: input.title }),
   });

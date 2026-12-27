@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
+import * as Cause from "effect/Cause";
+import * as Rpc from "effect/rpc/Rpc";
 import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
@@ -7,6 +9,24 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
+  it("preserves retryable session failures through the wire exit decoder", () => {
+    for (const method of [
+      WS_METHODS.agentSessionsPreflightMigration,
+      WS_METHODS.agentSessionsMigrationReady,
+      WS_METHODS.agentSessionsReleaseNative,
+      WS_METHODS.agentSessionsReclaimNative,
+      WS_METHODS.agentSessionsPrepareMigration,
+      WS_METHODS.agentSessionsImport,
+      WS_METHODS.agentSessionsScan,
+    ]) {
+      const request = WsRpcGroup.requests.get(method)!;
+      const decode = Schema.decodeUnknownSync(Schema.toCodecJson(Rpc.exitSchema(request)));
+      const error = { message: "Checking provider", retryable: true };
+      const failure = decode({ _tag: "Failure", cause: [{ _tag: "Fail", error }] });
+      if (!Exit.isFailure(failure)) throw new Error("Expected an RPC failure");
+      expect(Cause.squash(failure.cause)).toEqual(error);
+    }
+  });
   it("only accepts asset and upload URLs on their own server routes", () => {
     const decodeAsset = Schema.decodeUnknownExit(AssetCreateUrlResult);
     const decodeUpload = Schema.decodeUnknownExit(AttachmentCreateUploadUrlResult);
