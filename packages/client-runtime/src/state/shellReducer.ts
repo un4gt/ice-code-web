@@ -134,6 +134,7 @@ export function applyShellStreamEvent(
   event: ShellStreamEvent,
 ): OrchestrationV2ShellSnapshot {
   if (event.sequence <= snapshot.snapshotSequence) return snapshot;
+  if (event.kind === "delta") return applyShellStreamEvents(snapshot, [event]);
 
   switch (event.kind) {
     case "project.updated": {
@@ -225,41 +226,47 @@ export function applyShellStreamEvents(
   events: ReadonlyArray<ShellStreamEvent>,
 ): OrchestrationV2ShellSnapshot {
   // Avoid indexing the whole shell for the common single-event delivery.
-  if (events.length === 1) return applyShellStreamEvent(snapshot, events[0]!);
+  if (events.length === 1 && events[0]!.kind !== "delta")
+    return applyShellStreamEvent(snapshot, events[0]!);
   const projects = batchRows(snapshot.projects);
   const threads = batchRows(snapshot.threads);
   const archivedThreads = batchRows(snapshot.archivedThreads);
   let sequence = snapshot.snapshotSequence;
-  for (const event of events) {
-    if (event.sequence <= sequence) continue;
-    switch (event.kind) {
-      case "project.updated":
-        projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));
-        break;
-      case "project.removed":
-        projects.remove(event.projectId);
-        break;
-      case "thread.updated": {
-        const id = event.thread.id;
-        if (event.location === "active") {
-          const previous = threads.get(id);
-          if (previous !== undefined && sameThreadShell(previous, event.thread)) break;
-          threads.set(event.thread);
-        } else {
-          threads.remove(id);
-        }
-        // Legacy archive deltas remove rows from the shell; the archive is queried separately.
-        archivedThreads.remove(id);
-        break;
-      }
-      case "thread.removed":
-        threads.remove(event.threadId);
-        archivedThreads.remove(event.threadId);
-        break;
-      default:
-        continue;
+  batches: for (const batch of events) {
+    if (batch.sequence <= sequence) continue;
+    if (batch.kind === "delta" && batch.prevSequence !== sequence) {
+      throw new Error("Missing shell delta");
     }
-    sequence = event.sequence;
+    for (const event of batch.kind === "delta" ? batch.changes : [batch]) {
+      switch (event.kind) {
+        case "project.updated":
+          projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));
+          break;
+        case "project.removed":
+          projects.remove(event.projectId);
+          break;
+        case "thread.updated": {
+          const id = event.thread.id;
+          if (event.location === "active") {
+            const previous = threads.get(id);
+            if (previous !== undefined && sameThreadShell(previous, event.thread)) break;
+            threads.set(event.thread);
+          } else {
+            threads.remove(id);
+          }
+          // Legacy archive deltas remove rows from the shell; the archive is queried separately.
+          archivedThreads.remove(id);
+          break;
+        }
+        case "thread.removed":
+          threads.remove(event.threadId);
+          archivedThreads.remove(event.threadId);
+          break;
+        default:
+          continue batches;
+      }
+    }
+    sequence = batch.sequence;
   }
   if (sequence === snapshot.snapshotSequence) return snapshot;
   return {

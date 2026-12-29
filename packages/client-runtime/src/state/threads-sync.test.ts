@@ -145,6 +145,11 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const loaderCalls = yield* Ref.make(0);
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
   const lastRequestCompletionMarker = yield* Ref.make(false);
+  const deltaOptions = yield* Ref.make<{
+    structural: boolean | undefined;
+    text: boolean | undefined;
+    epoch: string | undefined;
+  } | null>(null);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
@@ -167,12 +172,20 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
       readonly afterSequence?: number;
       readonly requestCompletionMarker?: true;
+      readonly acceptDeltaV1?: boolean;
+      readonly acceptTextDeltaV1?: boolean;
+      readonly epoch?: string;
       readonly acceptBoundedSnapshot?: true;
       readonly acceptCompactTurnItems?: true;
     }) =>
       Stream.unwrap(
         Effect.all([
           Ref.set(lastSubscribeAfterSequence, input.afterSequence),
+          Ref.set(deltaOptions, {
+            structural: input.acceptDeltaV1,
+            text: input.acceptTextDeltaV1,
+            epoch: input.epoch,
+          }),
           Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
           Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
@@ -307,6 +320,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     loaderCalls,
     lastSubscribeAfterSequence,
     lastRequestCompletionMarker,
+    deltaOptions,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
     supervisorState,
@@ -422,6 +436,149 @@ const deleted = (sequence = 3): OrchestrationV2ThreadStreamItem => {
 };
 
 describe("EnvironmentThreads", () => {
+  it.effect.each([
+    [{}, undefined],
+    [{ workspaceEpoch: "host" }, undefined],
+    [{ capabilities: { threadDeltaV1: true, threadTextDeltaV1: true } }, undefined],
+    [{ workspaceEpoch: "host", capabilities: { threadTextDeltaV1: true } }, undefined],
+    [{ workspaceEpoch: "host", capabilities: { threadDeltaV1: true } }, true],
+  ] as const)("negotiates only the advertised thread capabilities for %j", ([config, structural]) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ initialConfig: Effect.succeed(config) });
+      yield* awaitSubscriptionCount(harness, 1);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(structural ? 0 : 1);
+      expect(yield* Ref.get(harness.deltaOptions)).toStrictEqual({
+        structural,
+        text: structural ? false : undefined,
+        epoch: undefined,
+      });
+    }),
+  );
+
+  it.effect.each([false, true])(
+    "reloads an invalid Ice cursor only for its original baseline (replaced: %s)",
+    (replaced) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          initialConfig: Effect.succeed({
+            workspaceEpoch: "host",
+            capabilities: { threadDeltaV1: true },
+          }),
+          historyHttpClient: HttpClient.make((request) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(finish);
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    code: "invalid_cursor",
+                    message: "The history cursor is no longer valid. Reload the conversation.",
+                  },
+                  { status: 409 },
+                ),
+              );
+            }),
+          ),
+        });
+        const snapshot = {
+          kind: "snapshot",
+          epoch: "host",
+          projection: BASE_PROJECTION,
+          snapshotSequence: 4,
+          hasMoreHistory: true,
+          historyCursor: "earlier",
+        } as const;
+        yield* awaitSubscriptionCount(harness, 1);
+        yield* Queue.offer(harness.inputs, snapshot);
+        yield* awaitThreadState(harness.observed, (state) => state.sequence === 4);
+        const loading = yield* harness.loadEarlier().pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+        if (replaced) {
+          yield* Queue.offer(harness.inputs, { ...snapshot, snapshotSequence: 7 });
+          yield* awaitThreadState(harness.observed, (state) => state.sequence === 7);
+        }
+        yield* Deferred.succeed(finish, undefined);
+        expect(yield* Fiber.join(loading)).toEqual({ _tag: "noop" });
+        if (replaced) {
+          expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(1);
+          expect((yield* SubscriptionRef.get(harness.threadState)).history.error).toBeNull();
+          return;
+        }
+        yield* awaitSubscriptionCount(harness, 2);
+        expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBeUndefined();
+        yield* Queue.offer(harness.inputs, {
+          ...snapshot,
+          snapshotSequence: 9,
+          historyCursor: "fresh",
+        });
+        const next = yield* awaitThreadState(harness.observed, (state) => state.sequence === 9);
+        expect(next.history).toMatchObject({ historyCursor: "fresh", loading: false, error: null });
+      }),
+  );
+
+  it.effect("negotiates a delta stream and applies a resolved request and its row atomically", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        initialConfig: Effect.succeed({
+          workspaceEpoch: "host",
+          capabilities: { threadDeltaV1: true, threadTextDeltaV1: true },
+        }),
+        completionMarker: true,
+      });
+      yield* awaitSubscriptionCount(harness, 1);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+      expect(yield* Ref.get(harness.deltaOptions)).toStrictEqual({
+        structural: true,
+        text: true,
+        epoch: undefined,
+      });
+      expect(yield* Ref.get(harness.lastAcceptBoundedSnapshot)).toBe(true);
+      expect(yield* Ref.get(harness.lastAcceptCompactTurnItems)).toBe(true);
+      yield* Queue.offerAll(harness.inputs, [
+        {
+          kind: "snapshot",
+          epoch: "host",
+          projection: PROJECTION_WITH_QUESTION,
+          snapshotSequence: 4,
+          hasMoreHistory: true,
+          historyCursor: "before-question",
+          latestLocalTurnOrdinal: QUESTION_CARD.ordinal,
+        },
+        synchronized(),
+      ]);
+      yield* awaitThreadState(harness.observed, (state) => state.status === "live");
+      yield* Queue.offer(harness.inputs, {
+        kind: "delta",
+        epoch: "host",
+        threadId: THREAD_ID,
+        sequence: 8,
+        prevSequence: 4,
+        changes: [
+          { type: "runtime-request.removed", requestId: PENDING_QUESTION.id },
+          { type: "turn-item.removed", sourceThreadId: THREAD_ID, itemId: QUESTION_CARD.id },
+        ],
+      });
+      const next = yield* awaitThreadState(harness.observed, (state) => state.sequence === 8);
+      expect(Option.getOrThrow(next.data)).toMatchObject({ runtimeRequests: [], turnItems: [] });
+      expect(next.history.latestLocalTurnOrdinal).toBeNull();
+      expect(next.history.historyCursor).toBe("before-question");
+      yield* Queue.offer(harness.inputs, {
+        kind: "delta",
+        epoch: "host",
+        threadId: THREAD_ID,
+        sequence: 12,
+        prevSequence: 11,
+        changes: [{ type: "thread.metadata-updated", payload: BASE_PROJECTION.thread }],
+      });
+      yield* TestClock.adjust("5 seconds");
+      yield* awaitSubscriptionCount(harness, 2);
+      expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBeUndefined();
+    }),
+  );
+
   it.effect.each([
     ["disk", false],
     ["retained", false],

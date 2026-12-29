@@ -1500,6 +1500,7 @@ export const OrchestrationV2IdleCompaction = Schema.Literals(["beforeCacheExpire
 export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
+  iceTruncated: Schema.optionalKey(Schema.Boolean),
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -1749,6 +1750,7 @@ export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
 
 const OrchestrationV2TurnItemBaseFields = {
+  iceTruncated: Schema.optionalKey(Schema.Boolean),
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
     Schema.Struct({
@@ -1926,6 +1928,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("file_change"),
+    iceDetail: Schema.optionalKey(Schema.String),
     fileName: TrimmedNonEmptyString,
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
@@ -2297,6 +2300,8 @@ export const OrchestrationV2DomainEvent = Schema.Union([
 export type OrchestrationV2DomainEvent = typeof OrchestrationV2DomainEvent.Type;
 
 export const OrchestrationV2ThreadProjection = Schema.Struct({
+  iceInheritedRunCount: Schema.optionalKey(NonNegativeInt),
+  iceSubagents: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
   attempts: Schema.Array(OrchestrationV2RunAttempt),
@@ -2548,7 +2553,30 @@ export const OrchestrationV2ShellResumable = Schema.Struct({
 });
 export type OrchestrationV2ShellResumable = typeof OrchestrationV2ShellResumable.Type;
 
+const deltaFields = {
+  kind: Schema.Literal("delta"),
+  epoch: TrimmedNonEmptyString,
+  prevSequence: NonNegativeInt,
+  sequence: NonNegativeInt,
+};
+
+const shellChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("project.updated"), project: OrchestrationProjectShell }),
+  Schema.Struct({ kind: Schema.Literal("project.removed"), projectId: ProjectId }),
+  Schema.Struct({
+    kind: Schema.Literal("thread.updated"),
+    location: Schema.Literals(["active", "archive"]),
+    thread: OrchestrationV2ThreadShell,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("thread.removed"),
+    location: Schema.Literals(["active", "archive"]),
+    threadId: ThreadId,
+  }),
+]);
+
 export const OrchestrationV2ShellStreamItem = Schema.Union([
+  Schema.Struct({ ...deltaFields, changes: Schema.Array(shellChange) }),
   Schema.Struct({
     kind: Schema.Literal("synchronized"),
   }),
@@ -2561,6 +2589,7 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
+    epoch: Schema.optionalKey(TrimmedNonEmptyString),
     snapshot: OrchestrationV2ShellSnapshot,
     resolvedRepositoryIdentityRoots: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
@@ -4171,6 +4200,8 @@ export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
+  acceptDeltaV1: Schema.optionalKey(Schema.Boolean),
+  epoch: Schema.optionalKey(TrimmedNonEmptyString),
   afterSequence: Schema.optionalKey(NonNegativeInt),
   /**
    * With `afterSequence`, a gap the server cannot replay answers `snapshot-required` instead of
@@ -4292,6 +4323,9 @@ export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
 export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThreadIds.Type;
 
 export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
+  acceptDeltaV1: Schema.optionalKey(Schema.Boolean),
+  acceptTextDeltaV1: Schema.optionalKey(Schema.Boolean),
+  epoch: Schema.optionalKey(TrimmedNonEmptyString),
   threadId: ThreadId,
   afterSequence: Schema.optionalKey(NonNegativeInt),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
@@ -4354,6 +4388,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    runs: Schema.optionalKey(Schema.Array(OrchestrationV2Run)),
+    messages: Schema.optionalKey(Schema.Array(OrchestrationV2ConversationMessage)),
     idTable: IdTableMarker,
   }),
   () => null,
@@ -4404,13 +4440,83 @@ const OrchestrationV2UnknownThreadStreamEvent = Schema.Struct({
   ),
 );
 
+const appendFields = {
+  threadId: ThreadId,
+  runId: RunId,
+  itemId: TurnItemId,
+  baseRevision: NonNegativeInt,
+  revision: NonNegativeInt,
+  textDelta: Schema.String,
+  streaming: Schema.Boolean,
+  updatedAt: Schema.DateTimeUtc,
+};
+const threadChange = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.metadata-updated"),
+    payload: OrchestrationV2AppThread,
+  }),
+  Schema.Struct({
+    type: Schema.Literals(["run.created", "run.updated"]),
+    payload: OrchestrationV2Run,
+  }),
+  Schema.Struct({ type: Schema.Literal("run.removed"), runId: RunId }),
+  Schema.Struct({
+    type: Schema.Literal("message.updated"),
+    payload: OrchestrationV2ConversationMessage,
+  }),
+  Schema.Struct({ type: Schema.Literal("message.removed"), messageId: MessageId }),
+  Schema.Struct({
+    type: Schema.Literal("turn-item.updated"),
+    payload: OrchestrationV2TurnItem,
+    visible: Schema.Boolean,
+    position: NonNegativeInt,
+    sourceThreadId: ThreadId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn-item.removed"),
+    itemId: TurnItemId,
+    sourceThreadId: ThreadId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.updated"),
+    payload: OrchestrationV2RuntimeRequest,
+  }),
+  Schema.Struct({ type: Schema.Literal("runtime-request.removed"), requestId: RuntimeRequestId }),
+  Schema.Struct({ type: Schema.Literal("subagent.updated"), payload: OrchestrationV2Subagent }),
+  Schema.Struct({
+    type: Schema.Literal("ice-subagents.updated"),
+    payload: Schema.Array(Schema.Unknown),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("provider-thread.updated"),
+    payload: OrchestrationV2ProviderThread,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("provider-session.updated"),
+    payload: OrchestrationV2ProviderSession,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("message.text-appended"),
+    ...appendFields,
+    messageId: MessageId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("turn-item.text-appended"),
+    ...appendFields,
+    field: Schema.Literals(["text", "output", "iceDetail"]),
+    status: OrchestrationV2TurnItemStatus,
+  }),
+]);
+
 export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
+    Schema.Struct({ ...deltaFields, threadId: ThreadId, changes: Schema.Array(threadChange) }),
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),
+      epoch: Schema.optionalKey(TrimmedNonEmptyString),
       snapshotSequence: NonNegativeInt,
       projection: OrchestrationV2ThreadProjection,
       historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),

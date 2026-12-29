@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 
+import { applyThreadDelta, protectTruncatedPrompts } from "./threadDelta.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import {
   mergeOlderHistoryIntoProjection,
@@ -19,6 +20,8 @@ export interface ThreadStreamState {
   /** The thread as the owner's client holds it, built with the same reducer. */
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly sequence: number;
+  readonly epoch?: string | undefined;
+  readonly revisions?: ReadonlyMap<string, number>;
   /** Set while the snapshot is a window of a longer history, as the owner's client tracks it. */
   readonly partial: { readonly latestLocalTurnOrdinal: number | null } | null;
   /** Where "Load earlier turns" continues, or null once the whole thread is loaded. */
@@ -43,8 +46,9 @@ export function applyThreadStreamItem(
 ): ThreadStreamState {
   if (item.kind === "snapshot") {
     return {
-      projection: boundedSnapshotProjection(item),
+      projection: protectTruncatedPrompts(boundedSnapshotProjection(item)),
       sequence: item.snapshotSequence,
+      epoch: item.epoch,
       partial:
         item.hasMoreHistory === true || (item.historyCursor ?? null) !== null
           ? { latestLocalTurnOrdinal: item.latestLocalTurnOrdinal ?? null }
@@ -52,7 +56,22 @@ export function applyThreadStreamItem(
       historyCursor: item.hasMoreHistory === true ? (item.historyCursor ?? null) : null,
     };
   }
-  if (item.kind === "synchronized" || item.sequence <= state.sequence) return state;
+  if (item.kind === "synchronized") return state;
+  if (item.sequence <= state.sequence && (item.kind !== "delta" || item.epoch === state.epoch))
+    return state;
+  if (item.kind === "delta") {
+    if (state.projection === null) throw new Error("Missing thread baseline");
+    const next = applyThreadDelta(state.projection, state, item);
+    const latestLocalTurnOrdinal = next.projection.turnItems.at(-1)?.ordinal ?? null;
+    return {
+      ...state,
+      ...next,
+      partial:
+        state.partial !== null && state.partial.latestLocalTurnOrdinal !== latestLocalTurnOrdinal
+          ? { latestLocalTurnOrdinal }
+          : state.partial,
+    };
+  }
   if (item.kind === "unknown-event") return { ...state, sequence: item.sequence };
   const projection =
     applyOrchestrationV2ProjectionEvent(
@@ -86,19 +105,53 @@ export function applyThreadHistoryPage(
   return prependThreadHistory(state, page, page.hasMoreHistory ? page.nextCursor : null);
 }
 
-/** Adds older timeline rows and their subagent records, with the cursor that follows them. */
+type ThreadHistoryRecords = Pick<
+  OrchestrationV2ThreadHistoryPage,
+  "items" | "subagents" | "runs" | "messages"
+>;
+
+function prependMissing<T extends { readonly id: string }>(
+  older: readonly T[] | undefined,
+  current: readonly T[],
+): readonly T[] {
+  if (!older?.length) return current;
+  const held = new Set(current.map((row) => row.id));
+  const missing = older.filter((row) => !held.has(row.id));
+  return missing.length ? [...missing, ...current] : current;
+}
+
+export function mergeThreadHistoryPage(
+  projection: OrchestrationV2ThreadProjection,
+  page: ThreadHistoryRecords,
+  work?: { readonly anchorId: string; readonly nextCursor: string | null },
+): OrchestrationV2ThreadProjection {
+  const merged = mergeOlderSubagentsIntoProjection(
+    mergeOlderHistoryIntoProjection(projection, page.items, work),
+    page.subagents,
+  );
+  if (page.runs === undefined && page.messages === undefined) return merged;
+  // Ice pages can split a run. Live records win, and later deltas still use absolute positions.
+  return protectTruncatedPrompts({
+    ...merged,
+    runs: prependMissing(page.runs, merged.runs),
+    messages: prependMissing(page.messages, merged.messages),
+    turnItems: merged.turnItems.toSorted((a, b) => a.ordinal - b.ordinal),
+    visibleTurnItems: merged.visibleTurnItems.map((row) =>
+      row.position === row.item.ordinal ? row : { ...row, position: row.item.ordinal },
+    ),
+  });
+}
+
+/** Adds older timeline rows and their records, with the cursor that follows them. */
 export function prependThreadHistory(
   state: ThreadStreamState,
-  history: Pick<OrchestrationV2ThreadHistoryPage, "items" | "subagents">,
+  history: ThreadHistoryRecords,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
-    projection: mergeOlderSubagentsIntoProjection(
-      mergeOlderHistoryIntoProjection(state.projection, history.items),
-      history.subagents,
-    ),
+    projection: mergeThreadHistoryPage(state.projection, history),
     historyCursor: nextCursor,
   };
 }

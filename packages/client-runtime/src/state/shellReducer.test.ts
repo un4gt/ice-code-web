@@ -1,4 +1,10 @@
-import { ProjectId, ThreadId, type ThreadPullRequestLink } from "@t3tools/contracts";
+import {
+  OrchestrationV2ShellStreamItem,
+  ProjectId,
+  ThreadId,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
@@ -9,6 +15,10 @@ import {
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
 } from "./shellReducer.ts";
+
+const decodeShellItem = Schema.decodeUnknownSync(
+  Schema.toCodecJson(OrchestrationV2ShellStreamItem),
+);
 
 const repositoryIdentity = {
   canonicalKey: "github.com/example/repo",
@@ -29,6 +39,41 @@ const otherIdentity = {
 };
 
 describe("applyShellStreamEvent", () => {
+  it("applies every row of one workspace revision and rejects a missing predecessor", () => {
+    const batch = {
+      kind: "delta",
+      epoch: "test",
+      prevSequence: v2ShellSnapshot.snapshotSequence,
+      sequence: v2ShellSnapshot.snapshotSequence + 5,
+      changes: [
+        { kind: "project.updated", project: { ...v2Project, title: "Renamed" } },
+        { kind: "thread.updated", location: "active", thread: { ...v2ThreadShell, title: "New" } },
+      ],
+    } as const;
+    const decoded = decodeShellItem(JSON.parse(JSON.stringify(batch)));
+    if (decoded.kind !== "delta") throw new Error("Expected a shell delta");
+    const next = applyShellStreamEvent(v2ShellSnapshot, decoded);
+    expect(next.projects[0]?.title).toBe("Renamed");
+    expect(next.threads[0]?.title).toBe("New");
+    expect(next.snapshotSequence).toBe(batch.sequence);
+    expect(applyShellStreamEvent(next, batch)).toBe(next);
+    expect(() => applyShellStreamEvent(v2ShellSnapshot, { ...batch, prevSequence: 99 })).toThrow();
+    const archived = applyShellStreamEvent(next, {
+      ...batch,
+      prevSequence: batch.sequence,
+      sequence: batch.sequence + 1,
+      changes: [
+        {
+          kind: "thread.updated",
+          location: "archive",
+          thread: { ...v2ThreadShell, archivedAt: v2ThreadShell.updatedAt },
+        },
+        { kind: "project.removed", projectId: v2Project.id },
+      ],
+    });
+    expect(archived).toMatchObject({ projects: [], threads: [], archivedThreads: [] });
+  });
+
   it("ignores stale project updates without mutating the snapshot", () => {
     const snapshotWithProject = {
       ...v2ShellSnapshot,

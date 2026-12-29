@@ -708,6 +708,14 @@ export const ServerFeatureFlags = Schema.Struct({
 export type ServerFeatureFlags = typeof ServerFeatureFlags.Type;
 
 export const ServerConfig = Schema.Struct({
+  workspaceEpoch: Schema.optionalKey(TrimmedNonEmptyString),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      shellDeltaV1: Schema.optionalKey(Schema.Boolean),
+      threadDeltaV1: Schema.optionalKey(Schema.Boolean),
+      threadTextDeltaV1: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,

@@ -307,6 +307,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // Server items and deferred link fills both read the snapshot and write it back; one at a
   // time, so neither can overwrite what the other wrote in between.
   const snapshotWriteLock = yield* Semaphore.make(1);
+  let socketEpoch: string | undefined;
+  let configEpoch: string | undefined;
+  let invalidCursor = false;
 
   const applyLocked = Effect.fnUntraced(function* (
     items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
@@ -325,11 +328,37 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     let snapshotRequired = false;
     let deltas: Array<ShellStreamEvent> = [];
     const flushDeltas = () => {
+      if (Option.isNone(next.snapshot) && deltas.some((item) => item.kind === "delta")) {
+        invalidCursor = true;
+      }
       if (deltas.length > 0 && Option.isSome(next.snapshot)) {
         let sequence = next.snapshot.value.snapshotSequence;
         let removedAt: Map<ThreadId, number> | undefined;
+        let activeIds: Set<ThreadId> | undefined;
         for (const delta of deltas) {
-          if (delta.sequence <= sequence) continue;
+          if (delta.sequence <= sequence && (delta.kind !== "delta" || socketEpoch === delta.epoch))
+            continue;
+          if (delta.kind === "delta") {
+            if (socketEpoch !== delta.epoch || delta.prevSequence !== sequence) {
+              invalidCursor = true;
+              deltas = [];
+              return;
+            }
+            for (const change of delta.changes) {
+              if (change.kind === "thread.removed") {
+                removedAt ??= new Map(next.removedAt);
+                removedAt.set(change.threadId, delta.sequence);
+              } else if (change.kind === "thread.updated" && !removedAt) {
+                // Invalidate the archive query on either side of a location change.
+                activeIds ??= new Set(next.snapshot.value.threads.map((row) => row.id));
+                if (change.location === "archive" || !activeIds.has(change.thread.id)) {
+                  removedAt = new Map(next.removedAt);
+                }
+              }
+            }
+            sequence = delta.sequence;
+            continue;
+          }
           switch (delta.kind) {
             case "thread.removed":
               removedAt ??= new Map(next.removedAt);
@@ -355,6 +384,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       deltas = [];
     };
     for (const item of items) {
+      if (!fromHttp && invalidCursor && item.kind !== "snapshot") continue;
       if (item.kind === "snapshot-required") {
         snapshotRequired = true;
         continue;
@@ -379,6 +409,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         continue;
       }
       const authoritative = item.resolvedRepositoryIdentityRoots === undefined;
+      if (authoritative) {
+        socketEpoch = fromHttp ? undefined : (item.epoch ?? configEpoch);
+        invalidCursor = false;
+      }
       const nextSnapshot = mergeShellSnapshotProjects(
         Option.getOrNull(next.snapshot),
         item.snapshot,
@@ -397,6 +431,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       };
     }
     flushDeltas();
+    if (invalidCursor && !fromHttp) {
+      socketEpoch = undefined;
+      yield* Ref.set(origin, undefined);
+      yield* setSynchronizing;
+      yield* Queue.offer(reloadRequests, undefined);
+      return;
+    }
     yield* Ref.set(awaitingCompletion, waiting);
     let nextOrigin = yield* Ref.get(origin);
     if (snapshotRequired) {
@@ -635,10 +676,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     subscribeDynamicWithSession(
       ORCHESTRATION_V2_WS_METHODS.subscribeShell,
       Effect.fn("EnvironmentShellState.makeSubscribeInput")(function* (session) {
-        const identity = yield* session.initialConfig.pipe(
-          Effect.map((config) => shellIdentity(config.environment, config)),
-          Effect.orElseSucceed(() => null),
-        );
+        const config = yield* session.initialConfig.pipe(Effect.orElseSucceed(() => null));
+        configEpoch =
+          config?.capabilities?.shellDeltaV1 === true ? config.workspaceEpoch : undefined;
+        const identity = config === null ? null : shellIdentity(config.environment, config);
         const { omitIdleSubagents, omitOlderSettled } = identity ?? {
           omitIdleSubagents: false,
           omitOlderSettled: false,
@@ -661,6 +702,23 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         yield* Ref.set(activeSubscription, { session, identity });
         yield* Ref.set(awaitingCompletion, true);
         yield* setSynchronizing;
+
+        if (configEpoch) {
+          const current = yield* SubscriptionRef.get(state);
+          const resume =
+            !invalidCursor &&
+            socketEpoch === configEpoch &&
+            Option.isSome(current.snapshot) &&
+            loaded?.kind !== "snapshot"
+              ? { afterSequence: current.snapshot.value.snapshotSequence, epoch: socketEpoch }
+              : {};
+          invalidCursor = false;
+          return { ...resume, acceptDeltaV1: true, requestCompletionMarker: true as const };
+        }
+
+        // A legacy subscription can replace the baseline without establishing a delta epoch.
+        socketEpoch = undefined;
+        invalidCursor = false;
 
         // Rows from a recent server snapshot with the same omissions and server build resume
         // from their cursor, in memory or from the cache. Anything else reloads the HTTP
