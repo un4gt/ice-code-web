@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -648,13 +649,13 @@ function ManagedCodexSetup({
                 ? gt("Using your installed Codex · v{version}.", {
                     version: installation.installedVersion,
                   })
-                : gt("Managed by Ice Code · v{version}.", {
+                : gt("Managed by ICE Code · v{version}.", {
                     version: installation.installedVersion,
                   })
               : installation?.source === "local"
                 ? gt("Using your installed Codex.")
-                : gt("Managed by Ice Code.")
-            : (installation?.message ?? gt("Ice Code downloads and manages Codex for you."));
+                : gt("Managed by ICE Code.")
+            : (installation?.message ?? gt("ICE Code downloads and manages Codex for you."));
   const accountDescription = finishingSignIn ? (
     gt("Finishing sign-in...")
   ) : installActive ? (
@@ -734,7 +735,10 @@ function ManagedCodexSetup({
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col gap-3 text-xs leading-relaxed text-muted-foreground">
         <p>
-          <T>If sign-in doesn't return to Ice Code, paste the URL from the final localhost page.</T>
+          {gt(
+            "If sign-in doesn't return to {appName}, paste the URL from the final localhost page.",
+            { appName: APP_BASE_NAME },
+          )}
         </p>
         <form
           className="flex flex-col gap-2 sm:flex-row sm:items-center"
@@ -793,7 +797,7 @@ function ManagedCodexSetup({
               <T>Other ways to connect</T>
             </summary>
             <Button className="mt-2" size="sm" variant="outline" render={<a href={handoffUrl} />}>
-              <T>Use T3 desktop for automatic return</T>
+              <T>Use ICE Code Desktop for automatic return</T>
             </Button>
           </details>
         ) : null}
@@ -1144,7 +1148,7 @@ export function CodexManagedRuntimeFields({
     <>
       <SettingsRow
         title={gt("Binary path")}
-        description={gt("Selected by Ice Code.")}
+        description={gt("Selected by ICE Code.")}
         control={
           <div className="w-full sm:w-80">
             <Input

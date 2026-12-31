@@ -209,8 +209,8 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   ],
   ["Path to the OpenCode binary.", msg("Path to the OpenCode binary.")],
   [
-    "Leave blank to let Ice Code spawn the server when needed.",
-    msg("Leave blank to let Ice Code spawn the server when needed."),
+    "Leave blank to let ICE Code spawn the server when needed.",
+    msg("Leave blank to let ICE Code spawn the server when needed."),
   ],
   ["Stored separately on the host.", msg("Stored separately on the host.")],
   ["Path to the Pi coding agent binary.", msg("Path to the Pi coding agent binary.")],
@@ -255,7 +255,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
 ]);
 
 function packageFieldText(text: string, resolve: MessageResolver): string {
-  const entry = PACKAGE_FIELD_TEXT.get(text);
+  const entry = PACKAGE_FIELD_TEXT.get(text.replace(/\b(?:Ice Code|T3 ?Code)\b/g, "ICE Code"));
   return entry === undefined ? text : resolve(entry);
 }
 

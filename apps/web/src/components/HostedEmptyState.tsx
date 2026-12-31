@@ -34,7 +34,7 @@ export function HostedEmptyState() {
               {localEnvironmentOff ? (
                 <T>Turn it back on, or connect a different computer.</T>
               ) : (
-                <T>Your agents run on your computer. Start Ice Code there first.</T>
+                <T>Your agents run on your computer. Start ICE Code there first.</T>
               )}
             </EmptyDescription>
           </EmptyHeader>
@@ -47,7 +47,7 @@ export function HostedEmptyState() {
               <ol className="w-full space-y-4 text-left">
                 <SetupStep number={1}>
                   <p>
-                    <T>Start an Ice Code server and create a pairing link.</T>
+                    <T>Start an ICE Code server and create a pairing link.</T>
                   </p>
                 </SetupStep>
                 <SetupStep number={2}>

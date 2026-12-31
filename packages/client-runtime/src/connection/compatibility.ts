@@ -31,7 +31,7 @@ export function orchestrationProtocolCompatibilityError(
     : new ConnectionBlockedError({
         reason: "unsupported",
         ...translatableDetail(
-          msg("This client requires a newer server. Update Ice Code on {host} to connect.", {
+          msg("This client requires a newer server. Update ICE Code on {host} to connect.", {
             host: descriptor.label,
           }),
         ),

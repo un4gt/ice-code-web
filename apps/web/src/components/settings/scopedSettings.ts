@@ -674,7 +674,7 @@ async function persistScopedSettingsPlan(
       return [
         {
           ...environment,
-          message: m(msg("This environment does not support this setting. Update Ice Code on it.")),
+          message: m(msg("This environment does not support this setting. Update ICE Code on it.")),
         },
       ];
     }

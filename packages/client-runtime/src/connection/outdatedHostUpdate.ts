@@ -116,7 +116,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
       return yield* new OutdatedHostUpdateError({
         environmentId,
         ...translatableMessage(
-          msg("Update Ice Code on {host} manually; it cannot update itself.", {
+          msg("Update ICE Code on {host} manually; it cannot update itself.", {
             host: descriptor.label,
           }),
         ),
@@ -241,7 +241,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
       return yield* new OutdatedHostUpdateError({
         environmentId,
         ...translatableMessage(
-          msg("{host} did not come back on a compatible Ice Code version.", {
+          msg("{host} did not come back on a compatible ICE Code version.", {
             host: descriptor.label,
           }),
         ),

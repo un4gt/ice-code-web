@@ -98,7 +98,7 @@ export function createThreadEnvironmentAtoms<R, E>(
       ? Effect.fail(
           new EnvironmentRpcUnavailableError({
             environmentId,
-            ...translatableMessage(msg("This thread is read-only in Ice while you work in Codex.")),
+            ...translatableMessage(msg("This thread is read-only while you work in Codex.")),
           }),
         )
       : Effect.void;

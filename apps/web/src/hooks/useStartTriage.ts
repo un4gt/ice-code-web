@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -89,7 +90,9 @@ export function useStartTriage() {
     // A null result means the user went elsewhere; only a throw is a failure.
     await handleNewThread(scopeProjectRef(project.value.environmentId, project.value.id), {
       prompt: prepared.value.prompt,
-    }).catch(() => fail(m(msg("Ice Code could not open a new thread."))));
+    }).catch(() =>
+      fail(m(msg("{appName} could not open a new thread.", { appName: APP_BASE_NAME }))),
+    );
   };
 
   return async (environmentId: EnvironmentId) => {

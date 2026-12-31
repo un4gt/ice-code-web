@@ -270,7 +270,7 @@ export const provisionDesktopSshEnvironment = Effect.fn(
         reason: "configuration",
         detail: m(
           msg(
-            "{label} runs Ice Code {serverVersion}, but this desktop is {appVersion}, and that server could not accept its pairing. Restart the Ice Code server on {label} so it runs {appVersion}, then retry.",
+            "{label} runs ICE Code {serverVersion}, but this desktop is {appVersion}, and that server could not accept its pairing. Restart the ICE Code server on {label} so it runs {appVersion}, then retry.",
             {
               label: descriptor.label,
               serverVersion: descriptor.serverVersion,

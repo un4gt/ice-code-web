@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import {
   DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
   DesktopAppActivationPlatform,
@@ -76,7 +77,9 @@ export function SidebarFolderDrop(props: { children: ReactNode }) {
         stackedThreadToast({
           type: "error",
           title: gt('Could not add "{name}"', { name: folder.name }),
-          description: response?.message ?? gt("Ice Code could not read the folder's path."),
+          description:
+            response?.message ??
+            gt("{appName} could not read the folder's path.", { appName: APP_BASE_NAME }),
         }),
       );
     }

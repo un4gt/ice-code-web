@@ -166,7 +166,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         if (config.environment.capabilities.threadExport !== true) {
           return yield* new EnvironmentRpcUnavailableError({
             environmentId: config.environment.environmentId,
-            ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+            ...translatableMessage(msg("This action is not supported by this ICE Code server.")),
           });
         }
         return yield* fetchEnvironmentThreadMarkdown({
@@ -191,7 +191,7 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         ) {
           return yield* new EnvironmentRpcUnavailableError({
             environmentId,
-            ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+            ...translatableMessage(msg("This action is not supported by this ICE Code server.")),
           });
         }
         yield* createCommandPermissions(

@@ -242,50 +242,50 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
-    "Create\nCreating\nCreated\nT3 threads",
+    "Create\nCreating\nCreated\nICE Code threads",
     {
       detail: msg(
-        "{status, select, inProgress {Creating T3 threads} completed {Created T3 threads} failed {Failed to create T3 threads} declined {Declined to create T3 threads} stopped {Stopped creating T3 threads} other {Creating T3 threads}}",
+        "{status, select, inProgress {Creating ICE Code threads} completed {Created ICE Code threads} failed {Failed to create ICE Code threads} declined {Declined to create ICE Code threads} stopped {Stopped creating ICE Code threads} other {Creating ICE Code threads}}",
       ),
     },
   ],
   [
-    "Start\nStarting\nStarted\na T3 thread",
+    "Start\nStarting\nStarted\nan ICE Code thread",
     {
       detail: msg(
-        "{status, select, inProgress {Starting a T3 thread} completed {Started a T3 thread} failed {Failed to start a T3 thread} declined {Declined to start a T3 thread} stopped {Stopped starting a T3 thread} other {Starting a T3 thread}}",
+        "{status, select, inProgress {Starting an ICE Code thread} completed {Started an ICE Code thread} failed {Failed to start an ICE Code thread} declined {Declined to start an ICE Code thread} stopped {Stopped starting an ICE Code thread} other {Starting an ICE Code thread}}",
       ),
     },
   ],
   [
-    "List\nListing\nListed\nT3 threads",
+    "List\nListing\nListed\nICE Code threads",
     {
       detail: msg(
-        "{status, select, inProgress {Listing T3 threads} completed {Listed T3 threads} failed {Failed to list T3 threads} declined {Declined to list T3 threads} stopped {Stopped listing T3 threads} other {Listing T3 threads}}",
+        "{status, select, inProgress {Listing ICE Code threads} completed {Listed ICE Code threads} failed {Failed to list ICE Code threads} declined {Declined to list ICE Code threads} stopped {Stopped listing ICE Code threads} other {Listing ICE Code threads}}",
       ),
     },
   ],
   [
-    "Read\nReading\nRead\na T3 thread",
+    "Read\nReading\nRead\nan ICE Code thread",
     {
       detail: msg(
-        "{status, select, inProgress {Reading a T3 thread} completed {Read a T3 thread} failed {Failed to read a T3 thread} declined {Declined to read a T3 thread} stopped {Stopped reading a T3 thread} other {Reading a T3 thread}}",
+        "{status, select, inProgress {Reading an ICE Code thread} completed {Read an ICE Code thread} failed {Failed to read an ICE Code thread} declined {Declined to read an ICE Code thread} stopped {Stopped reading an ICE Code thread} other {Reading an ICE Code thread}}",
       ),
     },
   ],
   [
-    "Send\nSending\nSent\nto a T3 thread",
+    "Send\nSending\nSent\nto an ICE Code thread",
     {
       detail: msg(
-        "{status, select, inProgress {Sending to a T3 thread} completed {Sent to a T3 thread} failed {Failed to send to a T3 thread} declined {Declined to send to a T3 thread} stopped {Stopped sending to a T3 thread} other {Sending to a T3 thread}}",
+        "{status, select, inProgress {Sending to an ICE Code thread} completed {Sent to an ICE Code thread} failed {Failed to send to an ICE Code thread} declined {Declined to send to an ICE Code thread} stopped {Stopped sending to an ICE Code thread} other {Sending to an ICE Code thread}}",
       ),
     },
   ],
   [
-    "Wait\nWaiting\nWaited\nfor a T3 thread",
+    "Wait\nWaiting\nWaited\nfor an ICE Code thread",
     {
       detail: msg(
-        "{status, select, inProgress {Waiting for a T3 thread} completed {Waited for a T3 thread} failed {Failed to wait for a T3 thread} declined {Declined to wait for a T3 thread} stopped {Stopped waiting for a T3 thread} other {Waiting for a T3 thread}}",
+        "{status, select, inProgress {Waiting for an ICE Code thread} completed {Waited for an ICE Code thread} failed {Failed to wait for an ICE Code thread} declined {Declined to wait for an ICE Code thread} stopped {Stopped waiting for an ICE Code thread} other {Waiting for an ICE Code thread}}",
       ),
     },
   ],
@@ -306,10 +306,10 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
-    "Interrupt\nInterrupting\nRequested an interrupt of\na T3 thread",
+    "Interrupt\nInterrupting\nRequested an interrupt of\nan ICE Code thread",
     {
       detail: msg(
-        "{status, select, inProgress {Interrupting a T3 thread} completed {Requested an interrupt of a T3 thread} failed {Failed to interrupt a T3 thread} declined {Declined to interrupt a T3 thread} stopped {Stopped interrupting a T3 thread} other {Interrupting a T3 thread}}",
+        "{status, select, inProgress {Interrupting an ICE Code thread} completed {Requested an interrupt of an ICE Code thread} failed {Failed to interrupt an ICE Code thread} declined {Declined to interrupt an ICE Code thread} stopped {Stopped interrupting an ICE Code thread} other {Interrupting an ICE Code thread}}",
       ),
     },
   ],
@@ -682,10 +682,10 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
-    "Update\nUpdating\nUpdated\nT3 thread metadata",
+    "Update\nUpdating\nUpdated\nICE Code thread metadata",
     {
       detail: msg(
-        "{status, select, inProgress {Updating T3 thread metadata} completed {Updated T3 thread metadata} failed {Failed to update T3 thread metadata} declined {Declined to update T3 thread metadata} stopped {Stopped updating T3 thread metadata} other {Updating T3 thread metadata}}",
+        "{status, select, inProgress {Updating ICE Code thread metadata} completed {Updated ICE Code thread metadata} failed {Failed to update ICE Code thread metadata} declined {Declined to update ICE Code thread metadata} stopped {Stopped updating ICE Code thread metadata} other {Updating ICE Code thread metadata}}",
       ),
     },
   ],

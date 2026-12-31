@@ -282,12 +282,12 @@ function FullDiskAccessStep({
       <DialogHeader>
         <DialogTitle>
           <T>
-            Let Ice Code read <Var>{source.name}</Var>&rsquo;s cookies
+            Let ICE Code read <Var>{source.name}</Var>&rsquo;s cookies
           </T>
         </DialogTitle>
         <DialogDescription>
           <T>
-            To import cookies from <Var>{source.name}</Var>, Ice Code needs Full Disk Access. Turn
+            To import cookies from <Var>{source.name}</Var>, ICE Code needs Full Disk Access. Turn
             it on in System Settings, then come back to finish the import. You can revoke it again
             once the import is done.
           </T>
@@ -323,10 +323,10 @@ function FullDiskAccessStep({
           <p className="mt-3 text-xs text-muted-foreground">
             {stillRequired
               ? gt(
-                  "Access is still required. Quit and reopen Ice Code if you just allowed it, then retry the import.",
+                  "Access is still required. Quit and reopen ICE Code if you just allowed it, then retry the import.",
                 )
               : gt(
-                  "If access doesn't update after you allow it, quit and reopen Ice Code, then retry the import.",
+                  "If access doesn't update after you allow it, quit and reopen ICE Code, then retry the import.",
                 )}
           </p>
         ) : null}

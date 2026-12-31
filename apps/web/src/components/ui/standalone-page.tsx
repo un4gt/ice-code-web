@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { T3Wordmark } from "../T3Wordmark";
+import { APP_BASE_NAME, APP_WORDMARK } from "../../branding";
+import { IceWordmark } from "../IceWordmark";
 
 export function StandalonePage({ children }: { readonly children: ReactNode }) {
   return (
@@ -23,12 +24,12 @@ export function StandalonePageHeader({
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
-        <span className="flex items-center gap-1.5" role="img" aria-label="Ice Code">
-          <T3Wordmark className="size-4 shrink-0 text-foreground" aria-hidden />
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          <span className="text-lg font-semibold tracking-tight text-foreground">Ice</span>
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          <span className="text-lg font-medium tracking-tight">Code</span>
+        <span className="flex items-center gap-1.5" role="img" aria-label={APP_BASE_NAME}>
+          <IceWordmark className="size-4 shrink-0 text-foreground" aria-hidden />
+          <span className="text-lg font-semibold tracking-tight text-foreground">
+            {APP_WORDMARK.brand}
+          </span>
+          <span className="text-lg font-medium tracking-tight">{APP_WORDMARK.product}</span>
         </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>

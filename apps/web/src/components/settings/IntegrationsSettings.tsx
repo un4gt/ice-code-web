@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
@@ -692,7 +693,7 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
 
 const LINK_TARGET_LABELS: Readonly<Record<BrowserLinkTarget, string>> = {
   system: msg("Your default browser"),
-  app: "Ice Code",
+  app: APP_BASE_NAME,
 };
 
 function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
@@ -843,12 +844,15 @@ export function PullRequestLinksOpenInAppSetting() {
     <SettingsRow
       {...searchableSetting("pull-request-links-open-in-app")}
       description={gt(
-        "Clicking a pull request link opens it in Ice Code. Turn off to open pull request links like any other link, on your git host.",
+        "Clicking a pull request link opens it in {appName}. Turn off to open pull request links like any other link, on your git host.",
+        { appName: APP_BASE_NAME },
       )}
       resetAction={
         openInApp ? null : (
           <SettingResetButton
-            ariaLabel={gt("Reset open pull requests in Ice Code to default")}
+            ariaLabel={gt("Reset open pull requests in {appName} to default", {
+              appName: APP_BASE_NAME,
+            })}
             onClick={() => updateSettings({ pullRequestLinksOpenInApp: true })}
           />
         )
@@ -859,7 +863,7 @@ export function PullRequestLinksOpenInAppSetting() {
           onCheckedChange={(checked) =>
             updateSettings({ pullRequestLinksOpenInApp: Boolean(checked) })
           }
-          aria-label={gt("Open pull requests in Ice Code")}
+          aria-label={gt("Open pull requests in {appName}", { appName: APP_BASE_NAME })}
         />
       }
     />

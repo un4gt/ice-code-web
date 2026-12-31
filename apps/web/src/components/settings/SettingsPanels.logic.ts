@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import type {
   BackgroundActivityProfile,
   BackgroundActivitySettings,
@@ -176,7 +177,7 @@ export function getChangedBrowserSettingLabels(
       ? [resolve(msg("Floating preview"))]
       : []),
     ...(settings.pullRequestLinksOpenInApp !== DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp
-      ? [resolve(msg("Open pull requests in Ice Code"))]
+      ? [resolve(msg("Open pull requests in {appName}", { appName: APP_BASE_NAME }))]
       : []),
   ];
 }

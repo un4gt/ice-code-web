@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -110,7 +111,10 @@ export function useThreadExport() {
       .join("")
       .trim()
       .replace(/\.+$/u, "");
-    downloadMarkdownFile(name ? `Ice - ${name}.md` : "Ice.md", result.value);
+    downloadMarkdownFile(
+      name ? `${APP_BASE_NAME} - ${name}.md` : `${APP_BASE_NAME}.md`,
+      result.value,
+    );
   };
   return {
     download,

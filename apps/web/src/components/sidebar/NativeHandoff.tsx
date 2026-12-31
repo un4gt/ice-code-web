@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -176,7 +177,8 @@ function ReleaseDialog({ target, close }: { target: ReleaseTarget; close: () => 
             {session
               ? gt("Run this command in the environment and working directory shown below.")
               : gt(
-                  "Continue the original session in Codex. Ice keeps your draft and makes this thread read-only until you sync it back.",
+                  "Continue the original session in Codex. {appName} keeps your draft and makes this thread read-only until you sync it back.",
+                  { appName: APP_BASE_NAME },
                 )}
           </AlertDialogDescription>
           <CodexSessionDetails target={target} session={session} />
@@ -252,12 +254,12 @@ export function NativeHandoffBar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <div className="min-w-0 flex-1 basis-56 text-sm">
-        <p className="font-medium">
-          {gt("This thread is read-only in Ice while you work in Codex.")}
-        </p>
+        <p className="font-medium">{gt("This thread is read-only while you work in Codex.")}</p>
         {permitted && supported && (
           <p className="mt-1 text-xs text-muted-foreground">
-            {gt("Close the session in Codex before syncing. Your draft will stay in Ice.")}
+            {gt("Close the session in Codex before syncing. Your draft will stay in {appName}.", {
+              appName: APP_BASE_NAME,
+            })}
           </p>
         )}
       </div>
@@ -266,7 +268,7 @@ export function NativeHandoffBar({
           disabled={handoff.busy || handoff.conflicting || !validHandoffId(handoff.id)}
           onClick={() => void sync()}
         >
-          {gt("Sync and return to Ice")}
+          {gt("Sync and return to {appName}", { appName: APP_BASE_NAME })}
         </Button>
       )}
     </div>

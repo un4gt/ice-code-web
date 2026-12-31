@@ -33,6 +33,6 @@ export function hostFreezeNotice(
               cpuCount,
             }),
           )
-        : resolve(msg("Ice Code on {host} was too busy to answer.", { host: hostLabel })),
+        : resolve(msg("ICE Code on {host} was too busy to answer.", { host: hostLabel })),
   };
 }

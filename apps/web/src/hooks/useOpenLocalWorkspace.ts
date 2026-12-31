@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   findProjectByPath,
@@ -74,7 +75,7 @@ export function useOpenLocalWorkspace() {
           const error = squashAtomCommandFailure(result);
           throw error instanceof Error
             ? error
-            : new Error(m(msg("Ice Code could not add the project.")));
+            : new Error(m(msg("{appName} could not add the project.", { appName: APP_BASE_NAME })));
         }
         return projectId;
       },

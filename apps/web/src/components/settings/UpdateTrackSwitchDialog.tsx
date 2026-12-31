@@ -214,7 +214,7 @@ function SwitchPlan({
           ? [gt("This app's updates are off here, so reinstall it yourself to switch.")]
           : []),
         ...(switchesLocal && isMacPlatform(navigator.platform)
-          ? [gt("If Ice Code does not reopen after it restarts, open it again.")]
+          ? [gt("If ICE Code does not reopen after it restarts, open it again.")]
           : []),
       ]}
       restarts={everything.restarts}

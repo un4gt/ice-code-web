@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -523,7 +524,7 @@ function QueuedMessage(props: {
     <>
       {attribution === "t3code" ? (
         <p className="me-1 text-2xs text-muted-foreground/70">
-          <T>Sent by Ice Code</T>
+          {gt("Sent by {appName}", { appName: APP_BASE_NAME })}
         </p>
       ) : null}
       {presentation?.guestName === undefined ? null : (

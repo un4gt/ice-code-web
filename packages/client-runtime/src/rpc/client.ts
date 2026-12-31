@@ -118,13 +118,13 @@ function unsupportedWsOperationDetail(
   capabilities?: ExecutionEnvironmentCapabilities,
 ): string | null {
   if (!isSupportedWsOperation(tag)) {
-    return `Operation "${tag}" is not supported by this Ice Code server.`;
+    return `Operation "${tag}" is not supported by this ICE Code server.`;
   }
   if (tag === WS_METHODS.assetsCreateUrl) {
     const resourceTag = (input as { readonly resource?: { readonly _tag?: unknown } } | null)
       ?.resource?._tag;
     if (typeof resourceTag !== "string" || !ICE_SUPPORTED_ASSET_RESOURCES.has(resourceTag)) {
-      return `Asset resource "${String(resourceTag ?? "unknown")}" is not supported by this Ice Code server.`;
+      return `Asset resource "${String(resourceTag ?? "unknown")}" is not supported by this ICE Code server.`;
     }
   }
   if (tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
@@ -134,7 +134,7 @@ function unsupportedWsOperationDetail(
     } | null;
     const strategy = launch?.workspaceStrategy;
     if (launch?.reuseExistingThread || (strategy?.type !== "root" && !isSingleWorktree(strategy))) {
-      return "Unsupported Ice Code workspace strategy.";
+      return "Unsupported ICE Code workspace strategy.";
     }
   }
   if (tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
@@ -151,7 +151,7 @@ function unsupportedWsOperationDetail(
       typeof command?.type !== "string" ||
       !isSupportedDispatchCommand(command.type, capabilities)
     ) {
-      return `Command "${String(command?.type ?? "unknown")}" is not supported by this Ice Code server.`;
+      return `Command "${String(command?.type ?? "unknown")}" is not supported by this ICE Code server.`;
     }
     if (
       (command.type === "thread.rollback" || command.type === "thread.rollback.check") &&
@@ -182,7 +182,7 @@ function unsupportedWsOperationDetail(
   if (tag === WS_METHODS.projectsMutate) {
     const mutation = input as { readonly type?: unknown } | null;
     if (typeof mutation?.type !== "string" || !ICE_SUPPORTED_PROJECT_MUTATIONS.has(mutation.type)) {
-      return `Project mutation "${String(mutation?.type ?? "unknown")}" is not supported by this Ice Code server.`;
+      return `Project mutation "${String(mutation?.type ?? "unknown")}" is not supported by this ICE Code server.`;
     }
   }
   return null;
@@ -449,7 +449,7 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
   ) {
     return yield* new EnvironmentRpcUnavailableError({
       environmentId: supervisor.target.environmentId,
-      ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+      ...translatableMessage(msg("This action is not supported by this ICE Code server.")),
     });
   }
   yield* authorizeRequest(tag, input);
@@ -506,7 +506,7 @@ export function runStreamInSession<TTag extends EnvironmentStreamCommandRpcTag>(
         const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
         return yield* new EnvironmentRpcUnavailableError({
           environmentId: supervisor.target.environmentId,
-          ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+          ...translatableMessage(msg("This action is not supported by this ICE Code server.")),
         });
       }),
     );

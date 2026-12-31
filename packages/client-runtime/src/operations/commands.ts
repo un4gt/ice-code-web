@@ -813,7 +813,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       return yield* new EnvironmentRpcUnavailableError({
         environmentId: supervisor.target.environmentId,
-        ...translatableMessage(msg("This action is not supported by this Ice Code server.")),
+        ...translatableMessage(msg("This action is not supported by this ICE Code server.")),
       });
     }
     const workspaceStrategy = prepareWorktree

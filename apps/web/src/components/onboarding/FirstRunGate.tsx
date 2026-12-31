@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -199,7 +200,7 @@ function FirstRunRecovery({
         <p className="mt-2 text-sm text-muted-foreground">
           {settingsReadFailed
             ? gt("Your saved settings could not be loaded.")
-            : gt("Ice Code could not confirm this workspace.")}
+            : gt("{appName} could not confirm this workspace.", { appName: APP_BASE_NAME })}
         </p>
         <Button
           className="mt-5"

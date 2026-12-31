@@ -1,6 +1,6 @@
 import type { SVGProps } from "react";
 
-export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
+export function IceWordmark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...props} viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
       <path

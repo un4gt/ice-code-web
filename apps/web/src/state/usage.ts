@@ -194,7 +194,7 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
           ...base,
           isPending: false,
           canReadDiagnostics: false,
-          error: m(msg("Usage summaries are not supported by this Ice Code server.")),
+          error: m(msg("Usage summaries are not supported by this ICE Code server.")),
         });
         continue;
       }

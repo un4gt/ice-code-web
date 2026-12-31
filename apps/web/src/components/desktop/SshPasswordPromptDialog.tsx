@@ -177,8 +177,8 @@ function ActiveSshPasswordPrompt({
               <code>
                 <Var>{target}</Var>
               </code>
-              . Ice Code passes your response to the local SSH process and keeps it in memory to
-              reuse for this host. Ice Code does not write it to disk.
+              . ICE Code passes your response to the local SSH process and keeps it in memory to
+              reuse for this host. ICE Code does not write it to disk.
             </T>
           </DialogDescription>
         </DialogHeader>

@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import type {
   ServerProvider,
   ServerProviderVersionAdvisory,
@@ -73,7 +74,11 @@ export function getProviderSummary(
       headline: resolve(msg("Disabled", { $context: "provider status" })),
       detail:
         provider.message ??
-        resolve(msg("This provider is installed but disabled for new sessions in Ice Code.")),
+        resolve(
+          msg("This provider is installed but disabled for new sessions in {appName}.", {
+            appName: APP_BASE_NAME,
+          }),
+        ),
     };
   }
   if (!provider.installed) {

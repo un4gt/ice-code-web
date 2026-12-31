@@ -11,7 +11,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
-import { DESKTOP_DOWNLOAD_URL } from "~/branding";
+import { APP_BASE_NAME, DESKTOP_DOWNLOAD_URL } from "~/branding";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { isHostedStaticApp } from "~/hostedPairing";
 import { useEnvironments } from "~/state/environments";
@@ -50,7 +50,9 @@ function summarize(
           ? {
               title: resolve(msg("Open this thread")),
               description: resolve(
-                msg("It opens in Ice Code if you're connected to the machine it runs on."),
+                msg("It opens in {appName} if you're connected to the machine it runs on.", {
+                  appName: APP_BASE_NAME,
+                }),
               ),
               prompt: null,
               details: [],
@@ -172,8 +174,8 @@ function HostedPromptLinkLanding({
           </AlertTitle>
           <AlertDescription>
             {gt(
-              "{count, plural, one {Ice Code removed {count} hidden character. Read the prompt before you send it.} other {Ice Code removed {count} hidden characters. Read the prompt before you send it.}}",
-              { count: prompt.hiddenCharacters },
+              "{count, plural, one {{appName} removed {count} hidden character. Read the prompt before you send it.} other {{appName} removed {count} hidden characters. Read the prompt before you send it.}}",
+              { count: prompt.hiddenCharacters, appName: APP_BASE_NAME },
             )}
           </AlertDescription>
         </Alert>
@@ -196,7 +198,7 @@ function HostedPromptLinkLanding({
           </Button>
         ) : null}
         <Button variant="ghost" render={<a href={DESKTOP_DOWNLOAD_URL} />}>
-          <T>Get Ice Code</T>
+          <T>Get ICE Code</T>
         </Button>
       </div>
       <label className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">

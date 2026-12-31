@@ -125,7 +125,7 @@ export function LinkedEnvironmentsSettings({
         <SettingsRow
           title={gt("No linked environments")}
           description={gt(
-            "Link another machine running Ice Code, such as a VPS, so agents here can launch and drive threads there.",
+            "Link another machine running ICE Code, such as a VPS, so agents here can launch and drive threads there.",
           )}
         />
       ) : (
@@ -674,7 +674,7 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
           type: "warning",
           title: gt("{label} did not answer", { label: link.label }),
           description: gt(
-            "Revoke \"Ice Code · …\" in {label}''s Sharing & access to end the session there too.",
+            "Revoke \"ICE Code · …\" in {label}''s Sharing & access to end the session there too.",
             { label: link.label },
           ),
         });

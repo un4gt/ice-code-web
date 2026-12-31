@@ -1,6 +1,7 @@
 import { releaseChannelOf } from "@t3tools/shared/semver";
 
-export const WEB_APP_NAME = "ICE Code Web";
+export const PRODUCT_NAME = "ICE Code";
+export const WEB_APP_NAME = `${PRODUCT_NAME} Web`;
 export const DESKTOP_DOWNLOAD_URL = "https://ice-code.dev/download/";
 export const PRODUCT_REPOSITORY = "un4gt/ice-code";
 

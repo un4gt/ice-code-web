@@ -1088,7 +1088,7 @@ function ConnectionsSettingsContent({
         {desktopWslState.enabled ? (
           <SettingsRow
             title={gt("WSL only")}
-            description={gt("Run only the WSL backend. Ice Code restarts when this changes.")}
+            description={gt("Run only the WSL backend. ICE Code restarts when this changes.")}
             className="bg-muted/20 pl-7 sm:pl-8"
             control={
               <Switch
@@ -1488,10 +1488,10 @@ function ConnectionsSettingsContent({
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
                     ? gt(
-                        "Let your other devices connect to Ice Code over the network. Pair devices to give them access. Ice Code will restart.",
+                        "Let your other devices connect to ICE Code over the network. Pair devices to give them access. ICE Code will restart.",
                       )
                     : gt(
-                        "Devices connected over your local network will disconnect. Tailscale HTTPS, if configured, keeps working. Ice Code will restart.",
+                        "Devices connected over your local network will disconnect. Tailscale HTTPS, if configured, keeps working. ICE Code will restart.",
                       )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -1551,14 +1551,14 @@ function ConnectionsSettingsContent({
                   {pendingWslChange?.kind === "disable"
                     ? pendingWslChange.wasWslOnly
                       ? gt(
-                          "Ice Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.",
+                          "ICE Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.",
                         )
                       : gt(
-                          "The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in Ice Code until you re-enable WSL.",
+                          "The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in ICE Code until you re-enable WSL.",
                         )
                     : pendingWslChange?.kind === "distro"
                       ? gt(
-                          "Ice Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.",
+                          "ICE Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.",
                         )
                       : pendingWslChange?.kind === "enable"
                         ? gt(
@@ -1566,10 +1566,10 @@ function ConnectionsSettingsContent({
                           )
                         : pendingWslChange?.nextValue
                           ? gt(
-                              "Ice Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.",
+                              "ICE Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.",
                             )
                           : gt(
-                              "Ice Code will restart and bring the Windows backend back up alongside WSL.",
+                              "ICE Code will restart and bring the Windows backend back up alongside WSL.",
                             )}
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -1658,7 +1658,7 @@ function ConnectionsSettingsContent({
                   <T>Disable Tailscale HTTPS?</T>
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  <T>Ice Code will restart the local backend without Tailscale Serve.</T>
+                  <T>ICE Code will restart the local backend without Tailscale Serve.</T>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1699,7 +1699,7 @@ function ConnectionsSettingsContent({
                 </DialogTitle>
                 <DialogDescription>
                   <T>
-                    Ice Code will restart the local backend with Tailscale Serve enabled and ask
+                    ICE Code will restart the local backend with Tailscale Serve enabled and ask
                     Tailscale to proxy HTTPS traffic to this backend.
                   </T>
                 </DialogDescription>

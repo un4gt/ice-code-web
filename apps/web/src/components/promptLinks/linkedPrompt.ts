@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import type { LinkedPrompt } from "@t3tools/shared/promptLinks";
 import { msg } from "gt-react";
 
@@ -13,8 +14,8 @@ export function warnAboutHiddenCharacters(prompt: LinkedPrompt): void {
     title: m(msg("This prompt had hidden characters, it may be malicious")),
     description: m(
       msg(
-        "{count, plural, one {Ice Code removed {count} hidden character. Read the prompt before you send it.} other {Ice Code removed {count} hidden characters. Read the prompt before you send it.}}",
-        { count: prompt.hiddenCharacters },
+        "{count, plural, one {{appName} removed {count} hidden character. Read the prompt before you send it.} other {{appName} removed {count} hidden characters. Read the prompt before you send it.}}",
+        { count: prompt.hiddenCharacters, appName: APP_BASE_NAME },
       ),
     ),
     timeout: 0,
