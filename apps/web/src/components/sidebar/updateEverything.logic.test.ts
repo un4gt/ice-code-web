@@ -124,7 +124,7 @@ describe("collectServerUpdateTargets", () => {
         entry.label,
         entry.reason,
       ]),
-    ).toEqual([["off", "Example Corp manages T3 Code updates."]]);
+    ).toEqual([["off", "Example Corp manages ICE Code updates."]]);
     expect(
       collectServerUpdateTargets(
         machines.map((entry) => ({
@@ -144,7 +144,7 @@ describe("collectServerUpdateTargets", () => {
 });
 
 describe("collectChannelSwitchTargets", () => {
-  const NIGHTLY = "0.1.4-nightly.20261027.3796";
+  const NIGHTLY = "0.1.4-nightly.20261027.3796.1";
   const OLD_NIGHTLY = "0.1.3-nightly.20261001.3500";
   const NEWER_NIGHTLY = "0.1.4-nightly.20261020.3700";
   // What each server reports as its database's highest migration.
@@ -257,7 +257,7 @@ describe("collectChannelSwitchTargets", () => {
       ["old-desktop", "needs a newer desktop app"],
       [
         "no-nightly",
-        "Example Corp manages T3 Code updates. Only stable releases can be installed.",
+        "Example Corp manages ICE Code updates. Only stable releases can be installed.",
       ],
     ]);
   });
