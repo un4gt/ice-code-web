@@ -19,6 +19,7 @@ import {
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   type ClientGuardedRpcTag,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2WorktreeStrategy,
@@ -87,8 +88,14 @@ const ICE_SUPPORTED_ASSET_RESOURCES: ReadonlySet<string> = new Set([
   "draft-workspace-file",
 ]);
 
-export function isSupportedDispatchCommand(commandType: string): boolean {
-  return ICE_SUPPORTED_DISPATCH_COMMANDS.has(commandType);
+export function isSupportedDispatchCommand(
+  commandType: string,
+  capabilities?: ExecutionEnvironmentCapabilities,
+): boolean {
+  return (
+    ICE_SUPPORTED_DISPATCH_COMMANDS.has(commandType) ||
+    (commandType === "thread.auto-settle.set" && capabilities?.threadAutoSettleOptOut === true)
+  );
 }
 
 const isWorktreeStrategy = Schema.is(OrchestrationV2WorktreeStrategy);
@@ -105,7 +112,11 @@ function isSingleWorktree(value: unknown) {
   return isWorktreeStrategy(value) && !("repositories" in value);
 }
 
-function unsupportedWsOperationDetail(tag: string, input: unknown): string | null {
+function unsupportedWsOperationDetail(
+  tag: string,
+  input: unknown,
+  capabilities?: ExecutionEnvironmentCapabilities,
+): string | null {
   if (!isSupportedWsOperation(tag)) {
     return `Operation "${tag}" is not supported by this Ice Code server.`;
   }
@@ -136,7 +147,10 @@ function unsupportedWsOperationDetail(tag: string, input: unknown): string | nul
       readonly expectedLastRunId?: unknown;
       readonly workspaceStrategy?: unknown;
     } | null;
-    if (typeof command?.type !== "string" || !ICE_SUPPORTED_DISPATCH_COMMANDS.has(command.type)) {
+    if (
+      typeof command?.type !== "string" ||
+      !isSupportedDispatchCommand(command.type, capabilities)
+    ) {
       return `Command "${String(command?.type ?? "unknown")}" is not supported by this Ice Code server.`;
     }
     if (
@@ -384,6 +398,10 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
     "type" in input &&
     (input.type === "thread.rollback" || input.type === "thread.rollback.check");
   const exportCopy = tag === ORCHESTRATION_V2_WS_METHODS.exportCodexCopy;
+  const autoSettle =
+    tag === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    "type" in input &&
+    input.type === "thread.auto-settle.set";
   const nativeHandoff =
     tag === WS_METHODS.agentSessionsReleaseNative || tag === WS_METHODS.agentSessionsReclaimNative;
   const agentSessions =
@@ -393,14 +411,20 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
     tag === WS_METHODS.agentSessionsMigrationReady ||
     tag === WS_METHODS.agentSessionsPrepareMigration;
   const capabilities =
-    ordinaryFork || worktree || rollback || exportCopy || agentSessions || nativeHandoff
+    ordinaryFork ||
+    worktree ||
+    rollback ||
+    exportCopy ||
+    agentSessions ||
+    nativeHandoff ||
+    autoSettle
       ? yield* session.initialConfig.pipe(
           Effect.map((config) => config.environment.capabilities),
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
   if (
-    unsupportedWsOperationDetail(tag, input) !== null ||
+    unsupportedWsOperationDetail(tag, input, capabilities) !== null ||
     (agentSessions && capabilities?.agentSessions !== true) ||
     (nativeHandoff && capabilities?.nativeSessionHandoff !== true) ||
     (tag === WS_METHODS.agentSessionsReleaseNative && !isReleaseNative(input)) ||

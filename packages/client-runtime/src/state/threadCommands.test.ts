@@ -116,6 +116,9 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     state: connection,
     session: yield* SubscriptionRef.make(
       Option.some({
+        initialConfig: Effect.succeed({
+          environment: { capabilities: { threadAutoSettleOptOut: true } },
+        }),
         client: {
           [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
             Effect.gen(function* () {
@@ -463,6 +466,13 @@ describe("remote thread lifecycle commands", () => {
         );
         expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(expected);
         const request = yield* Queue.take(h.requests);
+        if (action === "setAutoSettle") {
+          expect(request.command).toMatchObject({
+            type: "thread.auto-settle.set",
+            threadId: THREAD_ID,
+            enabled: false,
+          });
+        }
         expect(h.registry.get(source)).toBe(initial);
         yield* Deferred.fail(request.reply, new Error("Remote rejected the action"));
         expect((yield* Fiber.join(result))._tag).toBe("Failure");

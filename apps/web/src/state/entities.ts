@@ -381,10 +381,9 @@ export function readEnvironmentServerConfigLoaded(environmentId: EnvironmentId):
 }
 
 export function readEnvironmentSupportsAutoSettleOptOut(environmentId: EnvironmentId): boolean {
-  return (
-    isSupportedDispatchCommand("thread.auto-settle.set") &&
-    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
-      .threadAutoSettleOptOut === true
+  return isSupportedDispatchCommand(
+    "thread.auto-settle.set",
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities,
   );
 }
 

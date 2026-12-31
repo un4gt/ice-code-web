@@ -1012,6 +1012,15 @@ describe("Ice Code WS RPC allowlist", () => {
           },
         });
         yield* connect({ repositoryIdentity: true, threadFork: true, worktreeLaunch: true });
+        expect(
+          yield* send({
+            type: "thread.auto-settle.set",
+            commandId: "disable-auto-settle",
+            threadId: "source",
+            enabled: false,
+          }).pipe(authorize, Effect.flip),
+        ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+        expect(calls).toEqual([]);
         expect(yield* send(fork).pipe(Effect.flip)).toMatchObject({
           _tag: "EnvironmentAuthorizationError",
         });
