@@ -36,6 +36,9 @@ describe("cliRelease", () => {
     ];
     expect(newestCliReleaseVersion(releases, "preview")).toBe("1.2.4-preview.20260912.8");
     expect(newestCliReleaseVersion(releases, "nightly")).toBe("1.2.4-nightly.20260912.7");
+    const withAttempt = [{ tag_name: "v0.8.5-nightly.20261231.27.1" }, ...releases];
+    expect(newestCliReleaseVersion(withAttempt, "nightly")).toBe("0.8.5-nightly.20261231.27.1");
+    expect(newestCliReleaseVersion(withAttempt, "stable")).toBe("1.2.3");
     expect(newestCliReleaseVersion(releases, "stable")).toBe("1.2.3");
     expect(newestCliReleaseVersion([{ tag_name: "v1.2.3" }], "preview")).toBeUndefined();
   });

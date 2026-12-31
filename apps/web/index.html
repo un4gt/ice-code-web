@@ -592,7 +592,7 @@
         opacity: 1;
       }
 
-      #boot-error details > :not(summary) {
+      #boot-error details > :not(summary, [hidden]) {
         display: grid;
         gap: 8px;
         margin-top: 20px;
@@ -679,17 +679,22 @@
     <script>
       // Desktop's preload injects branding before page scripts. Titling before the <title> below
       // parses keeps Electron from reporting the web build's channel to the window first.
-      const desktopDisplayName = window.desktopBridge?.getAppBranding?.()?.displayName;
-      if (desktopDisplayName) document.title = desktopDisplayName;
+      const branding = window.desktopBridge?.getAppBranding?.();
+      if (
+        branding?.displayName &&
+        !/\bt3\s*code\b/i.test(`${branding.baseName} ${branding.displayName}`)
+      ) {
+        document.title = branding.displayName;
+      }
     </script>
     <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>Ice Code</title>
+    <title>ICE Code Web</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="Ice Code splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Ice Code" />
+        <div id="boot-shell-card" aria-label="ICE Code Web splash screen">
+          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="ICE Code Web" />
         </div>
       </div>
     </div>

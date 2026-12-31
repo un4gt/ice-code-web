@@ -1,7 +1,9 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { compareSemverVersions } from "./semver.ts";
+import { compareSemverVersions, releaseChannelOf as cliReleaseChannelOf } from "./semver.ts";
+
+export { cliReleaseChannelOf };
 
 const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
@@ -84,11 +86,6 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
   "nightly",
   "preview",
 ];
-
-export function cliReleaseChannelOf(version: string): CliReleaseChannel {
-  const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
-  return channel === "nightly" || channel === "preview" ? channel : "stable";
-}
 
 /** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.
  * Hosts refuse a crossing outside a track switch, which checks the database first. */

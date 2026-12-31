@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Ice Code",
-  "short_name": "Ice Code",
+  "name": "ICE Code Web",
+  "short_name": "ICE Code Web",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

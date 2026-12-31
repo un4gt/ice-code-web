@@ -1,4 +1,8 @@
-const NIGHTLY_SERVER_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;
+import { releaseChannelOf } from "@t3tools/shared/semver";
+
+export const WEB_APP_NAME = "ICE Code Web";
+export const DESKTOP_DOWNLOAD_URL = "https://ice-code.dev/download/";
+export const PRODUCT_REPOSITORY = "un4gt/ice-code";
 
 export function formatAppDisplayName(input: {
   readonly baseName: string;
@@ -20,11 +24,15 @@ export function resolveHostedAppChannelLabel(channel: string | null | undefined)
 /** Stage label of a web build. vite.config.ts stamps it into index.html's title too. */
 export function resolveWebAppStageLabel(input: {
   readonly hostedAppChannel: string | null | undefined;
+  readonly releaseChannel: string | undefined;
   readonly development: boolean;
 }): string {
+  const releaseChannel = input.releaseChannel?.trim().toLowerCase();
   return (
+    resolveHostedAppChannelLabel(input.hostedAppChannel) ??
+    resolveHostedAppChannelLabel(releaseChannel) ??
     // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
-    resolveHostedAppChannelLabel(input.hostedAppChannel) ?? (input.development ? "Dev" : "Beta")
+    (input.development || releaseChannel === "dev" ? "Dev" : "Beta")
   );
 }
 
@@ -32,8 +40,7 @@ export function resolveServerBackedAppStageLabel(input: {
   readonly primaryServerVersion: string | null | undefined;
   readonly fallbackStageLabel: string;
 }): string {
-  return input.primaryServerVersion &&
-    NIGHTLY_SERVER_VERSION_PATTERN.test(input.primaryServerVersion)
+  return input.primaryServerVersion && releaseChannelOf(input.primaryServerVersion) !== "stable"
     ? // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
       "Nightly"
     : input.fallbackStageLabel;
